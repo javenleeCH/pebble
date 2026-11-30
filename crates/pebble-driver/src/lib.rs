@@ -284,8 +284,16 @@ pub fn cmd_build(
     };
     let manifest_hash = manifest.compute_hash();
 
-    // 8. 写出工件
-    let BackendArtifact::DuckDbSql { canonical_sql } = &artifact;
+    // 8. 写出工件（M0/M1 只有 DuckDB SQL；NativeMlir 是 ch14 占位，尚不能执行）
+    let canonical_sql = match &artifact {
+        BackendArtifact::DuckDbSql { canonical_sql } => canonical_sql.clone(),
+        BackendArtifact::NativeMlir { .. } => {
+            return Err(CompileFailure::env(
+                1,
+                "M4 原生后端尚不能执行（ch14 初探产物）",
+            ));
+        }
+    };
     std::fs::create_dir_all(out_dir)
         .map_err(|e| CompileFailure::env(1, format!("创建输出目录失败: {}", e)))?;
     let write = |name: &str, bytes: &[u8], note: &str| {

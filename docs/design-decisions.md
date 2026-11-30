@@ -313,3 +313,14 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 - OOM 分类：DuckDB 报 "Out of Memory"/"memory limit" → RUN-004；其余引擎错误 → RUN-003。
 - 威胁模型：`docs/threat-model.md`——12 格攻防矩阵，每行至少一个自动化测试；「明确不防」列了四条，不吹。
 - verifier 第七项检查：预算↔配额一致性（配额存在但预算缺失 = manifest 被篡改）。
+
+### 7.4 M4 执行状态（2026-11-30，教程第 14 章）
+
+**MLIR 原生后端初探已实现**（pebble-mlir 5 测全绿）：
+
+- Physical Plan 层（`pebble-hir/src/physical.rs`）：HIR 的执行决策具体化——扫描格式、哈希 join、向量化谓词、批大小 1024。**不反向污染 Logical HIR**。
+- HIR → Physical Plan lowering：纯翻译——语义在 HIR 层全部确定，这里只添加执行属性。
+- canonical MLIR 文本（`pebble-mlir/src/lib.rs`）：标准 `arith` 方言的 SSA 形式。FieldId 即函数参数身份（`%f0`），与 canonical HIR 一脉相承。
+- `BackendArtifact::NativeMlir`：工件哈希对象是 MLIR 文本（MLIR 输入），非机器码（输出非 bit 稳定）。域分隔防止与 SQL 工件碰撞。
+- 尚不能执行（初探产物）：melior + MLIR C 库是 ch15 的前置依赖。`pebble build --backend mlir` 加入时机在 MLIR 编译可用之后。
+- 诚实边界：无向量化循环、无 null 传播 SSA 守卫、字符串函数以 `!pebble.` 前缀占位——全部写进 ch14「尚未做的事」。

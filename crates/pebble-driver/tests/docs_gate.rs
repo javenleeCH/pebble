@@ -37,6 +37,7 @@ const CHAPTERS: &[&str] = &[
     "ch11-having与cast.md",
     "ch12-签名与verifier.md",
     "ch13-资源配额.md",
+    "ch14-mlir初探.md",
     "appendix-ci-发布门禁.md",
 ];
 
@@ -156,6 +157,10 @@ fn tutorial_referenced_assets_exist() {
         "crates/pebble-driver/src/budget.rs",
         "crates/pebble-driver/tests/budget.rs",
         "docs/threat-model.md",
+        // ch14：MLIR 原生后端初探
+        "crates/pebble-hir/src/physical.rs",
+        "crates/pebble-mlir/src/lib.rs",
+        "crates/pebble-mlir/Cargo.toml",
         "crates/pebble-driver/tests/differential.rs",
         "crates/pebble-parser/tests/recovery.rs",
         "crates/pebble-driver/tests/diagnostics.rs",

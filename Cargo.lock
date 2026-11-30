@@ -330,6 +330,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pebble-mlir"
+version = "0.1.0"
+dependencies = [
+ "pebble-diagnostic",
+ "pebble-hir",
+ "pebble-parser",
+ "pebble-semantics",
+]
+
+[[package]]
 name = "pebble-parser"
 version = "0.1.0"
 dependencies = [

@@ -1136,9 +1136,10 @@ Table("orders.csv") as o
 
     fn sql_of(src: &str) -> String {
         let hir = lower(src);
-        let BackendArtifact::DuckDbSql { canonical_sql } =
-            compile_sql(&hir, &lock_for, 512).expect("codegen");
-        canonical_sql
+        match compile_sql(&hir, &lock_for, 512).expect("codegen") {
+            BackendArtifact::DuckDbSql { canonical_sql } => canonical_sql,
+            _ => panic!("duckdb codegen 只产 SQL"),
+        }
     }
 
     #[test]
@@ -1212,7 +1213,10 @@ Table("orders.csv") as o
     fn emits_canonical_sql_with_p0_guards() {
         let hir = build_m0_hir();
         let artifact = compile_sql(&hir, &lock_for, 512).expect("codegen");
-        let BackendArtifact::DuckDbSql { canonical_sql } = artifact;
+        let canonical_sql = match artifact {
+            BackendArtifact::DuckDbSql { canonical_sql } => canonical_sql,
+            _ => panic!("duckdb codegen 只产 SQL"),
+        };
         // 前言：确定性引擎配置
         assert!(canonical_sql.starts_with(&format!("{ARTIFACT_HEADER}\nSET threads TO 1;")));
         // 判空 → IS NULL / IS NOT NULL（经语义层 is_null lowering）

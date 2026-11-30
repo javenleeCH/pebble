@@ -1,7 +1,7 @@
 # pebble-mlir
 
-职责：保留为后续原生/受控执行后端 crate，可研究 typed HIR → Pebble Physical Plan → 标准稳定 MLIR Dialect 的 lowering。优先复用稳定上游设施，不以自定义 Dialect 掩盖未定义语义。
+职责：M4 原生后端主路线——Physical Plan → canonical MLIR 文本（标准 arith/func 方言，SSA 形式）。工件哈希对象是 MLIR 文本（MLIR 的输入），不是机器码——Cranelift/MLIR 输出非 bit 稳定。
 
-路线：MLIR 是 M4 原生后端**主路线**（2026-11-28 修订，Polars 取消）。当前产品后端为 DuckDB SQL；MLIR 后端按真实负载与可信性需求推进产品化，届时引入 Pebble Physical Plan，工件哈希对 canonical 物理计划文本计算（非机器码），并接入同一 canonical HIR、manifest/receipt 证据链。
+ch14 交付：HIR → Physical Plan（`pebble-hir::physical`）→ canonical MLIR 文本。标准 `arith` 方言映射整数/浮点表达式为 SSA；`func.func` 隔离每个谓词/绑定/投影为独立编译单元。尚未做实际 MLIR 编译（需 melior + C 库，ch15 议题）。
 
-状态：crate 保留，暂不进入 MVP 实现与默认交付。研究阶段不提前建设完整 Physical Plan、Arrow 全栈或 storage。
+设计纪律：优先复用稳定上游方言，不自造 dialect 掩盖未定义语义。`!pebble.` 前缀仅为尚未上游化的字符串/可选类型占位。

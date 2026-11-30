@@ -24,6 +24,14 @@ pub enum BackendArtifact {
         /// canonical SQL 文本（含 SET threads TO 1 前言）。
         canonical_sql: String,
     },
+    /// MLIR 文本（M4 初探，ch14）：HIR → Physical Plan → canonical MLIR 文本。
+    /// 哈希对象是文本（MLIR 输入），不是机器码——输出非 bit 稳定。
+    /// 尚不能执行（初探产物）：加入 `pebble build --emit mlir` 的时机在
+    /// MLIR 编译（melior/C 库）可用之后。
+    NativeMlir {
+        /// canonical MLIR 文本（标准 arith/func 方言，SSA 形式）。
+        canonical_mlir: String,
+    },
 }
 
 impl BackendArtifact {
@@ -36,6 +44,12 @@ impl BackendArtifact {
                 b.extend_from_slice(canonical_sql.as_bytes());
                 b
             }
+            BackendArtifact::NativeMlir { canonical_mlir } => {
+                // 域分隔：MLIR 文本工件与 SQL 工件不可能碰撞
+                let mut b = b"pebble-backend-artifact/native-mlir/v1\0".to_vec();
+                b.extend_from_slice(canonical_mlir.as_bytes());
+                b
+            }
         }
     }
 
@@ -44,8 +58,12 @@ impl BackendArtifact {
     }
 
     pub fn backend_identity(&self) -> BackendIdentity {
+        let name = match self {
+            BackendArtifact::DuckDbSql { .. } => "duckdb-sql",
+            BackendArtifact::NativeMlir { .. } => "native-mlir",
+        };
         BackendIdentity {
-            name: "duckdb-sql".into(),
+            name: name.into(),
             version: String::new(),
         }
     }

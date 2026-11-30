@@ -47,6 +47,7 @@ fn codegen_of_a_long_pipeline_needs_no_call_stack_and_two_layers() {
             let lock_of = |_: &SourceKind| Some(orders_lock());
             let sql = match pebble_duckdb::compile_sql(&hir, &lock_of, 512).expect("codegen") {
                 BackendArtifact::DuckDbSql { canonical_sql } => canonical_sql,
+                _ => panic!("duckdb codegen 只产 SQL"),
             };
             // 谓词一个不少
             assert_eq!(

@@ -7,6 +7,7 @@
 pub mod canonical;
 pub mod lock;
 pub mod manifest;
+pub mod physical;
 pub mod sign;
 
 pub use lock::{LockField, LockSource, LockType, SchemaLock};
@@ -14,6 +15,7 @@ pub use manifest::{
     BackendArtifact, BackendIdentity, CanonicalConfig, CanonicalTerminalOptions, DatasetIdentity,
     ExecutionManifest, ExecutionReceipt, ExecutionStatus, InputValidation, RunCode,
 };
+pub use physical::{PhysicalConfig, PhysicalOperator, PhysicalPlan, ScanFormat, lower_to_physical};
 pub use sign::{
     ApproverKey, SignatureStatus, hex_decode, hex_encode, sign_manifest, verify_manifest_signature,
 };
