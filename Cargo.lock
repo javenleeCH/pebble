@@ -292,6 +292,7 @@ dependencies = [
  "pebble-duckdb",
  "pebble-hir",
  "pebble-latex",
+ "pebble-mlir",
  "pebble-parser",
  "pebble-semantics",
  "serde",

@@ -351,6 +351,162 @@ pub struct RunOutcome {
     pub output_summary: Option<String>,
 }
 
+// ---------- native run（ch16） ----------
+
+/// native 输出的值渲染：原始内容，不带 Debug 格式。
+fn render_value(v: Option<&pebble_mlir::Value>) -> String {
+    match v {
+        Some(pebble_mlir::Value::Str(s)) => s.clone(),
+        Some(pebble_mlir::Value::I64(n)) => n.to_string(),
+        Some(pebble_mlir::Value::F64(f)) => f.to_string(),
+        Some(pebble_mlir::Value::Bool(b)) => b.to_string(),
+        Some(pebble_mlir::Value::Null) | None => "null".to_string(),
+    }
+}
+
+/// `pebble run <build_dir> --backend native`
+///
+/// ch16（M4）：用 Rust 解释器执行 PhysicalPlan（ch15 的求值器/执行器）。
+/// 不经过 DuckDB——canonical.hir → 反序列化 → PhysicalPlan → 逐行执行。
+///
+/// 与 DuckDB 路径的差异：
+/// - 输入工件是 canonical.hir（HIR 哈希），不是 plan.sql（SQL 工件哈希）
+/// - 执行者是 Rust 解释器（无外部引擎），engine version = 编译器自身版本
+/// - TOCTOU 数据哈希核对照做（防数据被换）
+pub fn cmd_run_native(build_dir: &Path) -> Result<RunOutcome, String> {
+    let manifest: ExecutionManifest = load_json(&build_dir.join("manifest.json"))?;
+    let manifest_hash = format!("sha256:{}", manifest.compute_hash());
+
+    if manifest.signature.is_empty() {
+        println!(
+            "[警告] manifest 未签名：证据链只有一致性，没有真实性（先 `pebble sign` 再 run 可消除）"
+        );
+    }
+
+    // 1. 读取 canonical.hir（native 路径的输入工件）
+    let hir_bytes = std::fs::read(build_dir.join("canonical.hir"))
+        .map_err(|e| format!("读取 canonical.hir 失败: {}", e))?;
+
+    // 2. 反序列化 → HIR
+    let hir = pebble_hir::canonical::canonical_hir(&hir_bytes)
+        .map_err(|e| format!("canonical.hir 解析失败: {}", e))?;
+
+    // 3. HIR 哈希核对（与 manifest.hir_hash 一致）
+    let hir_hash = format!("sha256:{}", pebble_semantics::hir_hash(&hir));
+    if hir_hash != manifest.hir_hash {
+        let receipt = failed_receipt(
+            &manifest,
+            &manifest_hash,
+            &hir_hash,
+            RunCode::IoFailure,
+            "canonical.hir 哈希与 manifest.hir_hash 不一致（工件被篡改或损坏）",
+        );
+        return write_receipt(build_dir, receipt, false, None);
+    }
+
+    // 4. TOCTOU 数据哈希核对（与 DuckDB 路径相同）
+    for ds in &manifest.dataset_identities {
+        if let (Some(_expected), Some(file)) = (&ds.content_hash, &ds.data_file) {
+            let current = hash_file(Path::new(file));
+            if current != *ds.content_hash.as_ref().unwrap() {
+                let receipt = failed_receipt(
+                    &manifest,
+                    &manifest_hash,
+                    &hir_hash,
+                    RunCode::SchemaValidation,
+                    &format!("数据文件 {} TOCTOU 不一致", file),
+                );
+                return write_receipt(build_dir, receipt, false, None);
+            }
+        } else if ds.data_file.is_none() {
+            let receipt = failed_receipt(
+                &manifest,
+                &manifest_hash,
+                &hir_hash,
+                RunCode::IoFailure,
+                &format!("数据集 {} 无数据定位", ds.identity),
+            );
+            return write_receipt(build_dir, receipt, false, None);
+        } else {
+            let receipt = failed_receipt(
+                &manifest,
+                &manifest_hash,
+                &hir_hash,
+                RunCode::SchemaValidation,
+                "数据文件在 build 时不存在，无法建立内容快照",
+            );
+            return write_receipt(build_dir, receipt, false, None);
+        }
+    }
+
+    // 5. 读取 CSV 数据（第一个有 data_file 的源）
+    let csv_path = manifest
+        .dataset_identities
+        .iter()
+        .find_map(|ds| ds.data_file.as_ref())
+        .ok_or("无数据文件")?;
+    let csv_text = std::fs::read_to_string(csv_path)
+        .map_err(|e| format!("读取数据文件 {} 失败: {}", csv_path, e))?;
+
+    // 6. HIR → PhysicalPlan → 执行
+    let plan = pebble_hir::lower_to_physical(&hir);
+    let result = pebble_mlir::execute_plan(&plan, &csv_text);
+
+    // 7. 生成 receipt 与输出
+    let (status, output_summary) = match result {
+        Ok(native) => {
+            // 渲染输出（与 DuckDB 路径类似：行数 + 前几行）
+            let lines: Vec<String> = native
+                .rows
+                .iter()
+                .map(|row| {
+                    native
+                        .columns
+                        .iter()
+                        .map(|(fid, _)| render_value(row.get(fid)))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .collect();
+            let body = lines
+                .iter()
+                .take(11)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            let summary = if lines.len() > 11 {
+                format!("{} 行结果（前 11 行）：\n{}", lines.len(), body)
+            } else {
+                format!("{} 行结果：\n{}", lines.len(), body)
+            };
+            (ExecutionStatus::Ok, Some(summary))
+        }
+        Err(e) => (
+            ExecutionStatus::Failed {
+                code: RunCode::IoFailure,
+                message: e,
+            },
+            None,
+        ),
+    };
+
+    let receipt = ExecutionReceipt {
+        receipt_version: ExecutionReceipt::RECEIPT_VERSION,
+        manifest_hash: manifest_hash.clone(),
+        // native 路径的输入工件是 canonical HIR，不是 SQL
+        submitted_artifact_hash: hir_hash,
+        actual_engine: BackendIdentity {
+            name: "native-rust".into(),
+            version: COMPILER_VERSION.to_string(),
+        },
+        input_validation: Vec::new(),
+        status: status.clone(),
+        output_summary: output_summary.clone(),
+    };
+    let ok = matches!(status, ExecutionStatus::Ok);
+    write_receipt(build_dir, receipt, ok, output_summary)
+}
+
 /// `pebble run <build_dir> [--duckdb <path>] [--timeout-secs N]`
 ///
 /// ch13（M3）：timeout_secs 到期即终止引擎进程 → RUN-004（宁可取消，不可失控）。

@@ -43,6 +43,9 @@ enum Cmd {
         /// ch13：执行超时秒数，到期杀引擎 → RUN-004（宁可取消，不可失控）
         #[arg(long)]
         timeout_secs: Option<u64>,
+        /// ch16：执行后端（duckdb | native）；native 用 Rust 解释器执行 PhysicalPlan
+        #[arg(long, default_value = "duckdb")]
+        backend: String,
     },
     /// 核对：已审 manifest == 本次执行提交的工件？
     Verify {
@@ -112,25 +115,33 @@ fn main() {
             build_dir,
             duckdb,
             timeout_secs,
-        } => match pebble_driver::cmd_run(&build_dir, duckdb.as_deref(), timeout_secs) {
-            Ok(out) => {
-                if let Some(summary) = &out.output_summary {
-                    println!("{}", summary);
+            backend,
+        } => {
+            let result = if backend == "native" {
+                pebble_driver::cmd_run_native(&build_dir)
+            } else {
+                pebble_driver::cmd_run(&build_dir, duckdb.as_deref(), timeout_secs)
+            };
+            match result {
+                Ok(out) => {
+                    if let Some(summary) = &out.output_summary {
+                        println!("{}", summary);
+                    }
+                    println!("receipt = {}", out.receipt_path.display());
+                    if out.ok {
+                        println!("run: OK");
+                        0
+                    } else {
+                        println!("run: FAILED（详见 receipt.json）");
+                        3
+                    }
                 }
-                println!("receipt = {}", out.receipt_path.display());
-                if out.ok {
-                    println!("run: OK");
-                    0
-                } else {
-                    println!("run: FAILED（详见 receipt.json）");
-                    3
+                Err(e) => {
+                    eprintln!("[pebble] {}", e);
+                    1
                 }
             }
-            Err(e) => {
-                eprintln!("[pebble] {}", e);
-                1
-            }
-        },
+        }
         Cmd::Verify {
             manifest,
             receipt,

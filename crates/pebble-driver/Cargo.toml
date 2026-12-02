@@ -15,6 +15,7 @@ pebble-hir = { path = "../pebble-hir" }
 pebble-semantics = { path = "../pebble-semantics" }
 pebble-duckdb = { path = "../pebble-duckdb" }
 pebble-latex = { path = "../pebble-latex" }
+pebble-mlir = { path = "../pebble-mlir" }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -39,6 +39,7 @@ const CHAPTERS: &[&str] = &[
     "ch13-资源配额.md",
     "ch14-mlir初探.md",
     "ch15-native执行与差分.md",
+    "ch16-native后端落地.md",
     "appendix-ci-发布门禁.md",
 ];
 
@@ -166,6 +167,8 @@ fn tutorial_referenced_assets_exist() {
         "crates/pebble-mlir/src/eval.rs",
         "crates/pebble-mlir/src/exec.rs",
         "crates/pebble-mlir/tests/differential.rs",
+        // ch16：native 后端落地
+        "crates/pebble-driver/tests/realtime_diff.rs",
         "crates/pebble-driver/tests/differential.rs",
         "crates/pebble-parser/tests/recovery.rs",
         "crates/pebble-driver/tests/diagnostics.rs",
