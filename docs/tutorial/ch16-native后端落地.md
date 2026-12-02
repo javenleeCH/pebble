@@ -8,6 +8,12 @@
 1. 让 native 后端从 crate 内部测试走到 CLI：`pebble run --backend native`；
 2. 实时差分测试：同一 build 产物，两个后端各自独立执行，输出逐行比对。
 
+## 为什么 native 后端必须「落地」
+
+ch15 证明了 native 求值器的**语义正确性**（差分通过），但结果只在 `cargo test` 里可见。用户没有入口。如果 native 执行只活在测试里，它与 DuckDB 的「两条独立代码链产出相同结果」就只是一个**测试断言**，不是一个**用户可用的选项**。
+
+落地的意义在于：用户可以选 `--backend native`，亲眼看到 Rust 解释器跑完 M0 demo 并输出与 DuckDB 相同的结果。**选项的存在本身就是多后端架构的证明**——不只是「架构允许」，是「用户可用」。这也是后续 melior JIT 的基础：JIT 替换的是 native 路径里的解释器，入口不变。
+
 ## 代码走读
 
 ### `pebble run --backend native`：三行改动接线
