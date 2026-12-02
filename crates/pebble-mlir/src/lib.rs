@@ -16,6 +16,12 @@
 //! - 不做向量化循环（batch 级的 scf.for，留给后续）
 //! - 不做 null 传播守卫的 SSA 编码（guard 注释占位）
 
+pub mod eval;
+pub mod exec;
+
+pub use eval::{EvalError, Row, Value, eval_expr};
+pub use exec::{NativeResult, execute_plan};
+
 use pebble_hir::{
     AggCallH, AggFunc, BinOp, BuiltinFn, Literal, PhysicalOperator, PhysicalPlan, THirExpr, Type,
     UnaryOp,
