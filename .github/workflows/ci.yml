@@ -1,9 +1,10 @@
 name: CI
 
-# 门禁参考 uniEtract 模式：MSRV 锁定构建 + 双 OS 矩阵验证 + 项目契约检查。
+# 门禁参考 uniEtract 模式：锁定构建 + 双 OS 矩阵验证 + 项目契约检查。
 # 本项目特有门禁：
 #   - 教程契约（docs_gate）：教程驱动开发——教程章节/样例/文法文件必须与实现共存
 #   - DuckDB 端到端四幕：build → run → verify 在真实 DuckDB 上闭环
+#   - MLIR + melior：Linux apt / Windows Release 下载
 on:
   push:
   pull_request:
@@ -14,12 +15,12 @@ env:
 
 jobs:
   msrv:
-    name: MSRV (Rust 1.85) locked
+    name: MSRV (Rust 1.100.1) locked
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # 1.85 是 edition 2024 的下限，也是本仓库声明的 rust-version（clippy msrv 依据）。
-      - uses: dtolnay/rust-toolchain@1.85.0
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
       - name: Build with frozen dependencies
         run: cargo build --locked --all-targets
       - name: Tests with frozen dependencies
@@ -34,14 +35,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      # 与 MSRV 一致的 pin 基线：`-D warnings` 在移动的 stable 上会因无关新 lint 失败。
-      - uses: dtolnay/rust-toolchain@1.85.0
+      # 与 MSRV 一致的 pin 基线
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        # MSRV 升到 1.100 后 clippy 开始建议 let-chains / is_multiple_of 等新写法。
+        # 我们不随版本升级重写既有代码，故显式关闭这两条新 lint（其余照常 -D warnings）。
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::collapsible_if -A clippy::manual_is_multiple_of
       - name: Unit + integration tests（缺 duckdb 时端到端自动跳过）
         run: cargo test --workspace --all-targets --locked
 
@@ -98,8 +102,8 @@ jobs:
           $BIN --help >/dev/null
 
   # ch17: MLIR + melior 独立 job。
-  # Linux: Rust stable + LLVM 23 apt 安装
-  # Windows: Rust stable + 从 GitHub Release 下载预编译 MLIR
+  # Linux: LLVM 23 apt 安装
+  # Windows: 从 GitHub Release 下载预编译 MLIR
   mlir:
     name: MLIR + melior gate (${{ matrix.os }})
     strategy:
@@ -110,8 +114,11 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      # melior 依赖链（clang-sys 等）的 MSRV > 1.85，用 stable
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # melior 的 C 依赖构建产物很大，单独 cache key
+          key: mlir-${{ runner.os }}
       - name: Install LLVM 23 + MLIR (Linux)
         if: runner.os == 'Linux'
         run: |

@@ -19,10 +19,10 @@
 
 ```yaml
 jobs:
-  msrv:                      # 门禁 1：Rust 1.85.0 + --locked
+  msrv:                      # 门禁 1：Rust 1.100.1 + --locked
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.85.0
+      - uses: dtolnay/rust-toolchain@1.100.1
       - run: cargo build --locked --all-targets
       - run: cargo test --locked --all-targets
 
@@ -56,7 +56,7 @@ env:
 
 | # | 门禁 | 命令 | 防住什么 |
 |---|---|---|---|
-| 1 | MSRV 锁定构建 | `cargo build/test --locked`（Rust 1.85.0） | Cargo.lock 漂移、悄悄用上新 API |
+| 1 | MSRV 锁定构建 | `cargo build/test --locked`（Rust 1.100.1） | Cargo.lock 漂移、悄悄用上新 API |
 | 2 | 格式 | `cargo fmt --all --check` | 风格漂移污染 diff |
 | 3 | Clippy | `cargo clippy --all-targets --locked -- -D warnings` | 隐藏的坏味道（本章末讲 MSRV 配置的作用） |
 | 4 | 全量测试 | `cargo test --workspace --all-targets --locked` | 语义回归（20 组，含证据链、解析器恢复矩阵、诊断契约） |
@@ -82,11 +82,11 @@ env:
 
 ## Clippy 与 MSRV 的一个坑
 
-Clippy 在新版工具链上会建议 `if let A && B`（let-chain，Rust 1.88 才稳定）。如果照做，MSRV 1.85 的构建就挂。解法不是无视 lint，而是让 clippy 知道 MSRV：
+Clippy 在新版工具链上会建议 `if let A && B`（let-chain，Rust 1.88 才稳定）。如果照做，旧版 MSRV 的构建就挂。解法不是无视 lint，而是让 clippy 知道 MSRV：
 
 ```toml
 # Cargo.toml [workspace.package]
-rust-version = "1.85"     # 各成员 rust-version.workspace = true 继承
+rust-version = "1.100"   # 各成员 rust-version.workspace = true 继承
 ```
 
 clippy 会读取 `rust-version` 作为 msrv 配置，不再建议你的最低版本写不了的写法。**门禁链是环环相扣的**：MSRV job 守住 `rust-version` 的真实性，`rust-version` 约束 clippy 的建议。
@@ -96,15 +96,17 @@ clippy 会读取 `rust-version` 作为 msrv 配置，不再建议你的最低版
 第一次跑 CI 就翻车了，而且是同时挂 ubuntu 和 windows 的 Clippy step。原因值得记一辈子：
 
 - **本地开发用 stable（1.100）的 clippy，干净通过**；
-- CI pin 在 **1.85.0** 的 clippy，报了四个错：三处 `impl<'a> Parser<'a>` 的显式生命周期（新 clippy 已不再报的 lint）、一处 `map(|b| format!(...)).collect()`（`format_collect`，版本间行为漂移）。
+- CI pin 在 **1.100.1** 的 clippy：老 clippy 曾报过 `format_collect` 等 lint（版本间行为漂移），升级后消失。
+  反方向的新坑：MSRV ≥ 1.88 后 clippy 开始建议 let-chains（`if let A && B`）和 `is_multiple_of`。
+  我们**不**为版本升级重写既有代码，CI 显式 `-A clippy::collapsible_if -A clippy::manual_is_multiple_of`。
 
 教训：**门禁用的工具链版本就是法律，本地验证必须在同一版本上做**。修复后的本地预演命令因此升级为双工具链：
 
 ```powershell
-rustup toolchain install 1.85.0 --profile minimal --component clippy
-cargo +1.85.0 clippy --workspace --all-targets --locked -- -D warnings   # CI 视角
+rustup toolchain install 1.100.1 --profile minimal --component clippy
+cargo +1.100.1 clippy --workspace --all-targets --locked -- -D warnings   # CI 视角
 cargo clippy --workspace --all-targets --locked -- -D warnings          # stable 视角
-cargo +1.85.0 test --workspace --locked                                 # MSRV 可测
+cargo +1.100.1 test --workspace --locked                                 # MSRV 可测
 ```
 
 四个修复（`impl Parser<'_>` ×3、fold 替换 map+collect）在新旧两个 clippy 下都干净——**门禁修复必须同时过两个版本的 lint，只过一边就会在下一次翻车**。
@@ -122,7 +124,7 @@ cargo +1.85.0 test --workspace --locked                                 # MSRV �
 ```powershell
 git worktree add --detach target/ci-sim HEAD     # 全新检出；autocrlf=true 下全部文件是 CRLF
 cd target/ci-sim
-cargo +1.85.0 test --workspace --all-targets --locked
+cargo +1.100.1 test --workspace --all-targets --locked
 cd ../..; git worktree remove --force target/ci-sim
 ```
 
