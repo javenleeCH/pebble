@@ -14,8 +14,8 @@ melior = { version = "0.30", optional = true }
 
 [features]
 # 默认不启用——CI 的 Windows runner 没有 MLIR C 库
-# 启用方式: cargo build -p pebble-mlir --features melior
-melior = ["dep:melior"]
+# 启用方式: cargo build -p pebble-mlir --features mlir-jit
+mlir-jit = ["dep:melior"]
 
 [dev-dependencies]
 pebble-diagnostic = { path = "../pebble-diagnostic" }

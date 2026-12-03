@@ -115,4 +115,4 @@ jobs:
           sudo ln -sf /usr/bin/llvm-config-23 /usr/local/bin/llvm-config
           llvm-config --version
       - name: MLIR + melior tests
-        run: cargo test -p pebble-mlir --features melir
+        run: cargo test -p pebble-mlir --features mlir-jit

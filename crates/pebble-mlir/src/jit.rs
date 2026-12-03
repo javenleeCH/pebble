@@ -3,10 +3,10 @@
 //! ch14 生成了 MLIR **文本**（审计工件）；本章构建**真正的 MLIR IR 对象**。
 //! 这是「melior 接入」的实质性一步：证明 IR 构建路径在 Windows 上可走通。
 //!
-//! 前提：`--features melior` 且系统上有 MLIR C 库
+//! 前提：`--features mlir-jit` 且系统上有 MLIR C 库
 //! （Windows: tools/llvm/install；Linux: apt install libmlir-dev）
 
-#[cfg(feature = "melior")]
+#[cfg(feature = "mlir-jit")]
 mod melior_impl {
     use melior::{
         Context,
@@ -79,11 +79,11 @@ mod melior_impl {
     }
 }
 
-#[cfg(feature = "melior")]
+#[cfg(feature = "mlir-jit")]
 pub use melior_impl::build_add_function;
 
 #[cfg(test)]
-#[cfg(feature = "melior")]
+#[cfg(feature = "mlir-jit")]
 mod tests {
     use super::*;
 
