@@ -98,15 +98,22 @@ jobs:
           $BIN --help >/dev/null
 
   # ch17: MLIR + melior 独立 job。
-  # 用 Rust stable（melior 依赖链的 MSRV > 1.85）+ LLVM 23 apt 安装。
+  # Linux: Rust stable + LLVM 23 apt 安装
+  # Windows: Rust stable + 从 GitHub Release 下载预编译 MLIR
   mlir:
-    name: MLIR + melior gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    name: MLIR + melior gate (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      # melior 依赖链（clang-sys 等）的 MSRV > 1.85，用 stable
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install LLVM 23 + MLIR
+      - name: Install LLVM 23 + MLIR (Linux)
+        if: runner.os == 'Linux'
         run: |
           wget -q https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
@@ -114,5 +121,24 @@ jobs:
           sudo apt-get install -y libmlir-23-dev libpolly-23-dev libzstd-dev
           sudo ln -sf /usr/bin/llvm-config-23 /usr/local/bin/llvm-config
           llvm-config --version
+      - name: Download MLIR (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Write-Output "下载预编译 MLIR..."
+          $dest = "tools\llvm\install"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          gh release download mlir-deps -p "mlir-*-windows-*" -D $dest --clobber
+          $zip = Get-ChildItem "$dest\mlir-*.zip" | Select-Object -First 1
+          Write-Output "解压: $($zip.FullName) ($([math]::Round($zip.Length / 1MB, 0)) MB)"
+          Expand-Archive -Path $zip.FullName -DestinationPath $dest -Force
+          Remove-Item $zip.FullName
+          $env:LLVM_CONFIG_PATH = "$dest\bin\llvm-config.exe"
+          $env:PATH = "$dest\bin;$env:PATH"
+          & "$dest\bin\llvm-config.exe" --version
+          "LLVM_CONFIG_PATH=$dest\bin\llvm-config.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$dest\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: MLIR + melior tests
         run: cargo test -p pebble-mlir --features mlir-jit
