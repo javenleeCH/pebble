@@ -9,10 +9,10 @@ pub mod jit {
         Context,
         dialect::{DialectRegistry, arith, func},
         ir::{
+            Block, BlockLike, Location, Module, Region, RegionLike,
             attribute::{StringAttribute, TypeAttribute},
             operation::OperationLike,
             r#type::IntegerType,
-            Block, BlockLike, Location, Module, Region, RegionLike,
         },
         utility::register_all_dialects,
     };
@@ -35,11 +35,8 @@ pub mod jit {
 
         let i64_type = IntegerType::new(&context, 64);
 
-        let block = Block::new(
-            &[i64_type.into(), i64_type.into()],
-            &[location, location],
-        )
-        .map_err(|e| format!("Block::new 失败: {:?}", e))?;
+        let block = Block::new(&[i64_type.into(), i64_type.into()], &[location, location])
+            .map_err(|e| format!("Block::new 失败: {:?}", e))?;
 
         let sum = block
             .append_operation(arith::addi(
