@@ -111,7 +111,7 @@ jobs:
           wget -q https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
           sudo ./llvm.sh 23
-          sudo apt-get install -y libmlir-23-dev libzstd-dev
+          sudo apt-get install -y libmlir-23-dev libpolly-23-dev libzstd-dev
           sudo ln -sf /usr/bin/llvm-config-23 /usr/local/bin/llvm-config
           llvm-config --version
       - name: MLIR + melior tests
