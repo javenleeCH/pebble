@@ -97,7 +97,8 @@ jobs:
     name: Build MLIR (Linux x86_64)
     needs: prepare-release
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # 4 核 runner：LLVM+MLIR Release 全量 ≈ 90-120 分钟编译，留足预算
+    timeout-minutes: 180
     steps:
       - name: Download LLVM source (llvm/ mlir/ cmake/ libc/ third-party/ only)
         run: |
