@@ -20,6 +20,11 @@ name: MLIR Pre-build
 #
 # 磁盘预算（windows runner ~14 GB 空闲）：源码 1.4 + build 5 + install 2.7 ≈ 9.1 GB；
 # install 后删 build 再打包（1.5 GB）+ 压缩包（0.2 GB），峰值可控。
+#
+# 缓存策略（actions/cache@v4）：按 (OS, LLVM 版本, flagsN) 缓存 pkg/ 产物树。
+# 固定版本 + 固定参数的构建是确定性输出——缓存命中即跳过下载/配置/编译/安装
+# 全部环节（~2h → ~5min）。改 CMake 参数时手动 bump flagsN，防旧缓存冒充新构建。
+# 注意：GitHub 缓存 7 天未用自动回收；届时触发一次冷构建即可重新存好。
 
 on:
   workflow_dispatch:
@@ -100,7 +105,18 @@ jobs:
     # 4 核 runner：LLVM+MLIR Release 全量 ≈ 90-120 分钟编译，留足预算
     timeout-minutes: 180
     steps:
+      # ---- 缓存：同 (OS, LLVM 版本, 构建参数) 的产物树是确定性输出，命中即整段跳过 ----
+      # flagsN 是构建参数修订号：改 CMake 配置时手动 +1（防止旧缓存冒充新构建）。
+      # 注意 GitHub 缓存 7 天未用会被回收；再次触发 workflow 会自动重建。
+      - name: Restore package cache
+        id: pkg
+        uses: actions/cache@v4
+        with:
+          path: pkg
+          key: mlir-pkg-linux-${{ env.LLVM_VERSION }}-flags1
+
       - name: Download LLVM source (llvm/ mlir/ cmake/ libc/ third-party/ only)
+        if: steps.pkg.outputs.cache-hit != 'true'
         run: |
           curl -sL --retry 3 -o llvm.tar.xz \
             "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/llvm-project-${LLVM_VERSION}.src.tar.xz"
@@ -123,6 +139,7 @@ jobs:
           df -h .
 
       - name: CMake configure (Ninja, Release, static)
+        if: steps.pkg.outputs.cache-hit != 'true'
         run: |
           cmake -G Ninja -S "src/llvm-project-${LLVM_VERSION}.src/llvm" -B build \
             -DCMAKE_BUILD_TYPE=Release \
@@ -143,21 +160,35 @@ jobs:
             -DLLVM_ENABLE_LIBXML2=OFF \
             -DLLVM_ENABLE_DIA_SDK=OFF
 
-      - name: Build (Ninja, ~40-60 min on 4 cores)
+      - name: Build (Ninja, ~90-120 min on 4 cores; cache 命中则整段跳过)
+        if: steps.pkg.outputs.cache-hit != 'true'
         run: cmake --build build --config Release -j "$(nproc)"
 
       - name: Install
+        if: steps.pkg.outputs.cache-hit != 'true'
         run: cmake --install build
 
-      - name: Smoke llvm-config
-        run: install/bin/llvm-config --version
-
-      - name: Package (tar.gz)
+      - name: Assemble package tree (bin + include + lib)
+        if: steps.pkg.outputs.cache-hit != 'true'
         run: |
           mkdir -p pkg/bin pkg/lib
           cp install/bin/llvm-config install/bin/llvm-tblgen install/bin/mlir-tblgen pkg/bin/
           cp -r install/include pkg/include
           cp install/lib/*.a pkg/lib/
+
+      - name: Save package cache
+        if: steps.pkg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: pkg
+          key: mlir-pkg-linux-${{ env.LLVM_VERSION }}-flags1
+
+      # 缓存命中与冷构建共用同一冒烟：pkg/bin 里的 llvm-config 必须独立可跑
+      - name: Smoke llvm-config (from pkg tree)
+        run: ./pkg/bin/llvm-config --version
+
+      - name: Package (tar.gz)
+        run: |
           tar -czf "mlir-${LLVM_VERSION}-linux-x86_64.tar.gz" -C pkg .
           ls -lh "mlir-${LLVM_VERSION}-linux-x86_64.tar.gz"
 
@@ -172,10 +203,21 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 360
     steps:
+      # ---- 缓存：同 (OS, LLVM 版本, 构建参数) 的产物树是确定性输出，命中即整段跳过 ----
+      # flagsN 是构建参数修订号：改 CMake 配置时手动 +1（防止旧缓存冒充新构建）
+      - name: Restore package cache
+        id: pkg
+        uses: actions/cache@v4
+        with:
+          path: pkg
+          key: mlir-pkg-windows-${{ env.LLVM_VERSION }}-flags1
+
       - uses: ilammy/msvc-dev-cmd@v1
+        if: steps.pkg.outputs.cache-hit != 'true'
         # 提供 cl / link / ml64 / rc + INCLUDE / LIB / WindowsSdkDir 环境
 
       - name: Download LLVM source (llvm/ mlir/ cmake/ libc/ third-party/ only)
+        if: steps.pkg.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $v = $env:LLVM_VERSION
@@ -190,6 +232,7 @@ jobs:
           Get-PSDrive D | ForEach-Object { "D: 剩余 $([math]::Round($_.Free / 1GB, 1)) GB" }
 
       - name: CMake configure (Ninja + MSVC cl + /utf-8)
+        if: steps.pkg.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $v = $env:LLVM_VERSION
@@ -217,7 +260,8 @@ jobs:
             -DLLVM_ENABLE_DIA_SDK=OFF
           if ($LASTEXITCODE -ne 0) { throw "CMake 配置失败" }
 
-      - name: Build (Ninja, ~2.5-3.5 h on 4 cores)
+      - name: Build (Ninja, ~2 h on 4 cores; cache 命中则整段跳过)
+        if: steps.pkg.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $startTime = Get-Date
@@ -226,13 +270,14 @@ jobs:
           "构建耗时: $([math]::Round(((Get-Date) - $startTime).TotalMinutes, 1)) 分钟"
 
       - name: Install
+        if: steps.pkg.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           cmake --install build
           if ($LASTEXITCODE -ne 0) { throw "安装失败" }
-          & install\bin\llvm-config.exe --version
 
       - name: Free disk (delete build tree before packaging)
+        if: steps.pkg.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           Remove-Item build -Recurse -Force
@@ -241,6 +286,7 @@ jobs:
       - name: Assemble package tree (bin + include + lib)
         # pkg/ 的结构 = 发布 zip 的结构：bin/{llvm-config,llvm-tblgen,mlir-tblgen}.exe
         # + 完整 include/ + 全部 .lib——mlir-sys/tblgen 构建自洽所需
+        if: steps.pkg.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path pkg\bin, pkg\lib | Out-Null
@@ -249,10 +295,21 @@ jobs:
           Copy-Item install\bin\mlir-tblgen.exe pkg\bin\
           Copy-Item install\include pkg -Recurse
           Copy-Item install\lib\*.lib pkg\lib\
-          # 自检：包内 llvm-config 必须独立可跑
+          "pkg 大小: $([math]::Round(((Get-ChildItem pkg -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB), 0)) MB"
+
+      - name: Save package cache
+        if: steps.pkg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: pkg
+          key: mlir-pkg-windows-${{ env.LLVM_VERSION }}-flags1
+
+      # 缓存命中与冷构建共用同一冒烟：pkg/bin 里的 llvm-config 必须独立可跑
+      - name: Smoke llvm-config (from pkg tree)
+        shell: pwsh
+        run: |
           & pkg\bin\llvm-config.exe --version
           if ($LASTEXITCODE -ne 0) { throw "pkg 内 llvm-config 无法运行" }
-          "pkg 大小: $([math]::Round(((Get-ChildItem pkg -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB), 0)) MB"
 
       # 产物树上传 artifact——打包（zip + release）拆到独立 job：
       # 打包脚本再出任何错，只需重跑几分钟的 package job，不再重烧 2 小时构建。
