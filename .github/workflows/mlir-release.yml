@@ -94,7 +94,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   build-linux:
-    name: Build MLIR (${{ env.LLVM_VERSION }}, Linux x86_64)
+    name: Build MLIR (Linux x86_64)
     needs: prepare-release
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -156,7 +156,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   build-windows:
-    name: Build MLIR (${{ env.LLVM_VERSION }}, Windows x86_64)
+    name: Build MLIR (Windows x86_64)
     needs: prepare-release
     runs-on: windows-latest
     timeout-minutes: 360
