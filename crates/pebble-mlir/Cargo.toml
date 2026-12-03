@@ -6,6 +6,16 @@ rust-version.workspace = true
 
 [dependencies]
 pebble-hir = { path = "../pebble-hir" }
+# ch17: melior 是 MLIR C API 的 Rust 绑定。
+# 需要 LLVM/MLIR 23 的 C 库和头文件在系统上可用。
+# Linux: brew install llvm@23 或 apt install libmlir-dev
+# Windows: 需要手动安装（见 docs/tutorial/ch17-melior接入.md 的安装指南）
+melior = { version = "0.30", optional = true }
+
+[features]
+# 默认不启用——CI 的 Windows runner 没有 MLIR C 库
+# 启用方式: cargo build -p pebble-mlir --features melior
+melior = ["dep:melior"]
 
 [dev-dependencies]
 pebble-diagnostic = { path = "../pebble-diagnostic" }

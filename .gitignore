@@ -20,3 +20,8 @@ examples/target/
 *.swp
 .idea/
 .vscode/
+
+# LLVM/MLIR 本地构建产物（~15GB，不入库）
+tools/llvm/build/
+tools/llvm/install/
+tools/llvm/src/

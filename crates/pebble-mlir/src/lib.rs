@@ -18,6 +18,7 @@
 
 pub mod eval;
 pub mod exec;
+pub mod jit;
 
 pub use eval::{EvalError, Row, Value, eval_expr};
 pub use exec::{NativeResult, execute_plan};
