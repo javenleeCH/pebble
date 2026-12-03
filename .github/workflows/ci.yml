@@ -53,18 +53,6 @@ jobs:
           unzip -o /tmp/duckdb.zip -d tools
           tools/duckdb -version
 
-      - name: Setup MLIR + melior (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          # 从 LLVM apt 仓库安装 LLVM 23 + MLIR（melior 0.30 需要）
-          wget -q https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          sudo ./llvm.sh 23
-          sudo apt-get install -y libmlir-23-dev libzstd-dev
-          # mlir-sys 需要 llvm-config；llvm.sh 安装的是 llvm-config-23
-          sudo ln -sf /usr/bin/llvm-config-23 /usr/local/bin/llvm-config
-          llvm-config --version
-
       - name: Setup DuckDB CLI (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -76,10 +64,6 @@ jobs:
 
       - name: Evidence-chain e2e on real DuckDB
         run: cargo test --workspace --test evidence_chain --locked -- --nocapture
-
-      - name: MLIR + melior gate（Linux：MLIR C API + JIT IR 构建）
-        if: runner.os == 'Linux'
-        run: cargo test -p pebble-mlir --features melior --locked
 
       - name: Tutorial contract gate（教程驱动开发）
         run: cargo test -p pebble-driver --test docs_gate --locked
@@ -112,3 +96,23 @@ jobs:
           [ "$RUNNER_OS" = "Windows" ] && BIN=target/release/pebble.exe
           $BIN --version
           $BIN --help >/dev/null
+
+  # ch17: MLIR + melior 独立 job。
+  # 用 Rust stable（melior 依赖链的 MSRV > 1.85）+ LLVM 23 apt 安装。
+  mlir:
+    name: MLIR + melior gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install LLVM 23 + MLIR
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 23
+          sudo apt-get install -y libmlir-23-dev libzstd-dev
+          sudo ln -sf /usr/bin/llvm-config-23 /usr/local/bin/llvm-config
+          llvm-config --version
+      - name: MLIR + melior tests
+        run: cargo test -p pebble-mlir --features melir
