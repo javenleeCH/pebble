@@ -126,18 +126,23 @@ jobs:
         shell: pwsh
         run: |
           Write-Output "下载预编译 MLIR..."
-          $dest = "tools\llvm\install"
+          $dest = Join-Path $env:GITHUB_WORKSPACE "tools\llvm\install"
           New-Item -ItemType Directory -Force -Path $dest | Out-Null
           gh release download mlir-deps -p "mlir-*-windows-*" -D $dest --clobber
           $zip = Get-ChildItem "$dest\mlir-*.zip" | Select-Object -First 1
           Write-Output "解压: $($zip.FullName) ($([math]::Round($zip.Length / 1MB, 0)) MB)"
           Expand-Archive -Path $zip.FullName -DestinationPath $dest -Force
           Remove-Item $zip.FullName
-          $env:LLVM_CONFIG_PATH = "$dest\bin\llvm-config.exe"
-          $env:PATH = "$dest\bin;$env:PATH"
-          & "$dest\bin\llvm-config.exe" --version
-          "LLVM_CONFIG_PATH=$dest\bin\llvm-config.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "$dest\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $llvmConfig = Join-Path $dest "bin\llvm-config.exe"
+          Write-Output "llvm-config: $llvmConfig"
+          Write-Output "存在: $(Test-Path $llvmConfig)"
+          $version = & $llvmConfig --version
+          Write-Output "版本: $version"
+          # 用绝对路径写入 GITHUB_ENV
+          "LLVM_CONFIG_PATH=$llvmConfig" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # PATH 也用绝对路径
+          $binDir = Join-Path $dest "bin"
+          "$binDir" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: MLIR + melior tests
