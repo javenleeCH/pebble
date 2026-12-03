@@ -1,0 +1,111 @@
+name: MLIR Pre-build
+
+# 预编译 MLIR 并发布到 GitHub Release——供 CI 和本地开发下载。
+# 触发方式：
+#   1. 手动 dispatch（推荐首次使用）
+#   2. tag `mlir-v*`（版本更新时）
+#
+# 产物：
+#   mlir-23.1.7-linux-x86_64.tar.gz  → Linux x86_64
+#   mlir-23.1.7-windows-x86_64.zip   → Windows x86_64（从本地构建上传）
+#
+# 下载方式：
+#   gh release download mlir-deps -p "mlir-*-linux-*" -D tools/llvm/install/
+
+on:
+  workflow_dispatch:
+    inputs:
+      llvm_version:
+        description: 'LLVM version to build'
+        required: true
+        default: '23'
+  push:
+    tags:
+      - 'mlir-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build MLIR (Linux x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Install LLVM ${{ inputs.llvm_version || '23' }} + MLIR
+        run: |
+          LLVM_VER=${{ inputs.llvm_version || '23' }}
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh $LLVM_VER
+          sudo apt-get install -y libmlir-${LLVM_VER}-dev
+
+      - name: Package MLIR
+        run: |
+          LLVM_VER=${{ inputs.llvm_version || '23' }}
+          # 收集 MLIR C API + LLVM 开发文件
+          mkdir -p mlir-package/bin mlir-package/include mlir-package/lib
+
+          # llvm-config（mlir-sys 用它找到库）
+          cp /usr/bin/llvm-config-${LLVM_VER} mlir-package/bin/llvm-config
+
+          # MLIR C API 头文件
+          cp -r /usr/include/mlir-c mlir-package/include/
+          # MLIR C API 库
+          find /usr/lib/llvm-${LLVM_VER}/lib/ -name "libMLIRCAPI*" -exec cp {} mlir-package/lib/ \;
+          # MLIR 核心
+          find /usr/lib/llvm-${LLVM_VER}/lib/ -name "libMLIR*.a" -not -name "libMLIRCAPI*" -exec cp {} mlir-package/lib/ \;
+          # LLVM 核心库
+          find /usr/lib/llvm-${LLVM_VER}/lib/ -name "libLLVM*.a" -exec cp {} mlir-package/lib/ \; || true
+          # LLVM C API
+          find /usr/lib/llvm-${LLVM_VER}/lib/ -name "libLLVMC*.a" -exec cp {} mlir-package/lib/ \; || true
+
+          # LLVM 头文件（mlir-sys 需要）
+          cp -r /usr/lib/llvm-${LLVM_VER}/include/llvm-c mlir-package/include/ || true
+
+          # 打包
+          tar -czf mlir-${LLVM_VER}.1.7-linux-x86_64.tar.gz -C mlir-package .
+          ls -lh mlir-*.tar.gz
+
+      - name: Upload to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: mlir-deps
+          name: MLIR Pre-built Dependencies
+          body: |
+            Pre-built MLIR C API + LLVM libraries.
+
+            | Asset | Platform |
+            |---|---|
+            | mlir-*-linux-x86_64.tar.gz | Linux x86_64 |
+            | mlir-*-windows-x86_64.zip | Windows x86_64 (upload manually) |
+
+            Usage:
+            ```bash
+            # Download and extract
+            gh release download mlir-deps -p "mlir-*-linux-*" -D tools/llvm/install --clobber
+            tar -xzf tools/llvm/install/mlir-*.tar.gz -C tools/llvm/install
+
+            # Set environment
+            export LLVM_CONFIG_PATH=tools/llvm/install/bin/llvm-config
+
+            # Run melior tests
+            cargo test -p pebble-mlir --features melior
+            ```
+          files: mlir-*.tar.gz
+          fail_on_unmatched_files: true
+
+  verify:
+    name: Verify MLIR package
+    needs: build-linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download and test
+        run: |
+          mkdir -p tools/llvm/install
+          gh release download mlir-deps -p "mlir-*-linux-*" -D tools/llvm/install --clobber
+          tar -xzf tools/llvm/install/mlir-*.tar.gz -C tools/llvm/install
+          export LLVM_CONFIG_PATH=tools/llvm/install/bin/llvm-config
+          llvm-config --version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
