@@ -138,6 +138,8 @@ jobs:
       - name: Download MLIR (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        # 资产由 mlir-release.yml workflow 在 GitHub Actions 上源码构建并自动发布——
+        # 非本地上传；资产缺失时先手动触发 MLIR Pre-build workflow。
         run: |
           Write-Output "下载预编译 MLIR..."
           $dest = Join-Path $env:GITHUB_WORKSPACE "tools\llvm\install"

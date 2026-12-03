@@ -7,7 +7,8 @@
 #
 # 前提：
 #   - gh CLI 已登录（或设置 GITHUB_TOKEN）
-#   - GitHub Release tag "mlir-deps" 存在（由 .github/workflows/mlir-release.yml 创建）
+#   - GitHub Release tag "mlir-deps" 存在（由 .github/workflows/mlir-release.yml
+#     在 CI 上源码构建后自动发布；资产不在时手动触发该 workflow）
 
 set -euo pipefail
 

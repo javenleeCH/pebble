@@ -1,24 +1,33 @@
 name: MLIR Pre-build
 
-# 预编译 MLIR 并发布到 GitHub Release——供 CI 和本地开发下载。
-# 触发方式：
-#   1. 手动 dispatch（推荐首次使用）
-#   2. tag `mlir-v*`（版本更新时）
+# 预编译 MLIR（源码构建）并自动发布到 GitHub Release——CI 产物，非本地上传。
 #
-# 产物：
-#   mlir-23.1.7-linux-x86_64.tar.gz  → Linux x86_64
-#   mlir-23.1.7-windows-x86_64.zip   → Windows x86_64（从本地构建上传）
+# 触发：
+#   1. workflow_dispatch（手动，指定 LLVM 版本）
+#   2. tag `mlir-v*`（版本更新时打 tag）
 #
-# 下载方式：
-#   gh release download mlir-deps -p "mlir-*-linux-*" -D tools/llvm/install/
+# 产物（上传到 Release tag: mlir-deps）：
+#   mlir-<ver>-linux-x86_64.tar.gz   — ubuntu-latest 源码构建
+#   mlir-<ver>-windows-x86_64.zip    — windows-latest 源码构建（cl.exe + /utf-8）
+#
+# 与本地手工构建同参：Release 静态库、hidden visibility、无 zstd/xml2/DIA、
+# 只含 llvm/ + mlir/ + cmake/ 源码成员。包内结构：bin/{llvm-config,llvm-tblgen,
+# mlir-tblgen} + 完整 include/ + 全部静态库——mlir-sys/tblgen 构建自洽。
+#
+# 消费方：
+#   - ci.yml 的 MLIR + melior gate（Windows 从本 Release 下载）
+#   - scripts/fetch-mlir.sh（本地 Linux/macOS 开发者）
+#
+# 磁盘预算（windows runner ~14 GB 空闲）：源码 1.4 + build 5 + install 2.7 ≈ 9.1 GB；
+# install 后删 build 再打包（1.5 GB）+ 压缩包（0.2 GB），峰值可控。
 
 on:
   workflow_dispatch:
     inputs:
       llvm_version:
-        description: 'LLVM version to build'
+        description: 'LLVM full version (e.g. 23.1.7)'
         required: true
-        default: '23'
+        default: '23.1.7'
   push:
     tags:
       - 'mlir-v*'
@@ -26,86 +35,246 @@ on:
 permissions:
   contents: write
 
+env:
+  LLVM_VERSION: ${{ github.event.inputs.llvm_version || '23.1.7' }}
+
 jobs:
-  build-linux:
-    name: Build MLIR (Linux x86_64)
+  prepare-release:
+    name: Prepare release
     runs-on: ubuntu-latest
-    timeout-minutes: 90
     steps:
-      - name: Install LLVM ${{ inputs.llvm_version || '23' }} + MLIR
+      - name: Create mlir-deps release if missing
         run: |
-          LLVM_VER=${{ inputs.llvm_version || '23' }}
-          wget -q https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          sudo ./llvm.sh $LLVM_VER
-          sudo apt-get install -y libmlir-${LLVM_VER}-dev
+          if gh release view mlir-deps -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release mlir-deps 已存在"
+          else
+            gh release create mlir-deps -R "$GITHUB_REPOSITORY" \
+              --title "MLIR Pre-built Dependencies" \
+              --notes "占位：构建任务上传资产后更新说明。"
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Package MLIR
+      - name: Update release notes
         run: |
-          LLVM_VER=${{ inputs.llvm_version || '23' }}
-          # 收集 MLIR C API + LLVM 开发文件
-          mkdir -p mlir-package/bin mlir-package/include mlir-package/lib
+          gh release edit mlir-deps -R "$GITHUB_REPOSITORY" --notes "$(cat <<'EOF'
+          ## MLIR C API + LLVM 预编译包
 
-          # llvm-config（mlir-sys 用它找到库）
-          cp /usr/bin/llvm-config-${LLVM_VER} mlir-package/bin/llvm-config
+          由 `.github/workflows/mlir-release.yml` 在 GitHub Actions 上**源码构建**后自动发布——
+          不含任何本地上传的产物。每个资产都由对应 OS 的 runner 从 LLVM 官方源码 tarball 构建。
 
-          # MLIR C API 头文件
-          cp -r /usr/include/mlir-c mlir-package/include/
-          # MLIR C API 库
-          find /usr/lib/llvm-${LLVM_VER}/lib/ -name "libMLIRCAPI*" -exec cp {} mlir-package/lib/ \;
-          # MLIR 核心
-          find /usr/lib/llvm-${LLVM_VER}/lib/ -name "libMLIR*.a" -not -name "libMLIRCAPI*" -exec cp {} mlir-package/lib/ \;
-          # LLVM 核心库
-          find /usr/lib/llvm-${LLVM_VER}/lib/ -name "libLLVM*.a" -exec cp {} mlir-package/lib/ \; || true
-          # LLVM C API
-          find /usr/lib/llvm-${LLVM_VER}/lib/ -name "libLLVMC*.a" -exec cp {} mlir-package/lib/ \; || true
+          | 资产 | 平台 | 构建方式 |
+          |---|---|---|
+          | `mlir-<ver>-linux-x86_64.tar.gz` | Linux x86_64 | ubuntu-latest，Ninja + gcc，源码构建 |
+          | `mlir-<ver>-windows-x86_64.zip` | Windows x86_64 | windows-latest，Ninja + MSVC cl.exe + `/utf-8`，源码构建 |
 
-          # LLVM 头文件（mlir-sys 需要）
-          cp -r /usr/lib/llvm-${LLVM_VER}/include/llvm-c mlir-package/include/ || true
+          包内结构（mlir-sys / tblgen 构建自洽所需）：
+          - `bin/` — llvm-config、llvm-tblgen、mlir-tblgen
+          - `include/` — 完整头文件（mlir-c、mlir、llvm、llvm-c，含生成头）
+          - `lib/` — 全部静态库（libMLIRCAPI*、libMLIR*、libLLVM*、.lib/.a）
 
-          # 打包
-          tar -czf mlir-${LLVM_VER}.1.7-linux-x86_64.tar.gz -C mlir-package .
-          ls -lh mlir-*.tar.gz
+          ### 本地使用（Linux/macOS）
+          ```bash
+          ./scripts/fetch-mlir.sh          # 检查 + 下载 + 解压到 tools/llvm/install
+          export LLVM_CONFIG_PATH=tools/llvm/install/bin/llvm-config
+          cargo test -p pebble-mlir --features mlir-jit
+          ```
 
-      - name: Upload to Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: mlir-deps
-          name: MLIR Pre-built Dependencies
-          body: |
-            Pre-built MLIR C API + LLVM libraries.
+          ### Windows
+          CI 的 mlir gate 自动下载；本地手动：
+          ```powershell
+          gh release download mlir-deps -p "mlir-*-windows-*" -D tools\llvm\install --clobber
+          Expand-Archive tools\llvm\install\mlir-*.zip tools\llvm\install -Force
+          $env:LLVM_CONFIG_PATH = "$PWD\tools\llvm\install\bin\llvm-config.exe"
+          cargo test -p pebble-mlir --features mlir-jit
+          ```
+          EOF
+          )"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-            | Asset | Platform |
-            |---|---|
-            | mlir-*-linux-x86_64.tar.gz | Linux x86_64 |
-            | mlir-*-windows-x86_64.zip | Windows x86_64 (upload manually) |
+  build-linux:
+    name: Build MLIR (${{ env.LLVM_VERSION }}, Linux x86_64)
+    needs: prepare-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Download LLVM source (llvm/ mlir/ cmake/ only)
+        run: |
+          curl -sL --retry 3 -o llvm.tar.xz \
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/llvm-project-${LLVM_VERSION}.src.tar.xz"
+          mkdir -p src
+          tar -xJf llvm.tar.xz -C src \
+            "llvm-project-${LLVM_VERSION}.src/llvm" \
+            "llvm-project-${LLVM_VERSION}.src/mlir" \
+            "llvm-project-${LLVM_VERSION}.src/cmake"
+          rm llvm.tar.xz
+          df -h .
 
-            Usage:
-            ```bash
-            # Download and extract
-            gh release download mlir-deps -p "mlir-*-linux-*" -D tools/llvm/install --clobber
-            tar -xzf tools/llvm/install/mlir-*.tar.gz -C tools/llvm/install
+      - name: CMake configure (Ninja, Release, static)
+        run: |
+          cmake -G Ninja -S "src/llvm-project-${LLVM_VERSION}.src/llvm" -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PWD/install" \
+            -DCMAKE_CXX_VISIBILITY_PRESET=hidden \
+            -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON \
+            -DLLVM_ENABLE_PROJECTS=mlir \
+            -DLLVM_TARGETS_TO_BUILD=host \
+            -DLLVM_INCLUDE_EXAMPLES=OFF \
+            -DLLVM_INCLUDE_TESTS=OFF \
+            -DLLVM_INCLUDE_BENCHMARKS=OFF \
+            -DLLVM_INCLUDE_DOCS=OFF \
+            -DMLIR_ENABLE_BINDINGS_PYTHON=OFF \
+            -DLLVM_BUILD_LLVM_DYLIB=OFF \
+            -DMLIR_BUILD_MLIR_C_DYLIB=OFF \
+            -DLLVM_INSTALL_UTILS=ON \
+            -DLLVM_ENABLE_ZSTD=OFF \
+            -DLLVM_ENABLE_LIBXML2=OFF \
+            -DLLVM_ENABLE_DIA_SDK=OFF
 
-            # Set environment
-            export LLVM_CONFIG_PATH=tools/llvm/install/bin/llvm-config
+      - name: Build (Ninja, ~40-60 min on 4 cores)
+        run: cmake --build build --config Release -j "$(nproc)"
 
-            # Run melior tests
-            cargo test -p pebble-mlir --features melior
-            ```
-          files: mlir-*.tar.gz
-          fail_on_unmatched_files: true
+      - name: Install
+        run: cmake --install build
+
+      - name: Smoke llvm-config
+        run: install/bin/llvm-config --version
+
+      - name: Package (tar.gz)
+        run: |
+          mkdir -p pkg/bin pkg/lib
+          cp install/bin/llvm-config install/bin/llvm-tblgen install/bin/mlir-tblgen pkg/bin/
+          cp -r install/include pkg/include
+          cp install/lib/*.a pkg/lib/
+          tar -czf "mlir-${LLVM_VERSION}-linux-x86_64.tar.gz" -C pkg .
+          ls -lh "mlir-${LLVM_VERSION}-linux-x86_64.tar.gz"
+
+      - name: Upload to release
+        run: gh release upload mlir-deps "mlir-${LLVM_VERSION}-linux-x86_64.tar.gz" --clobber -R "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build-windows:
+    name: Build MLIR (${{ env.LLVM_VERSION }}, Windows x86_64)
+    needs: prepare-release
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - uses: ilammy/msvc-dev-cmd@v1
+        # 提供 cl / link / ml64 / rc + INCLUDE / LIB / WindowsSdkDir 环境
+
+      - name: Download LLVM source (llvm/ mlir/ cmake/ only)
+        shell: pwsh
+        run: |
+          $v = $env:LLVM_VERSION
+          curl.exe -sL --retry 3 -o llvm.tar.xz `
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-$v/llvm-project-$v.src.tar.xz"
+          New-Item -ItemType Directory -Force -Path src | Out-Null
+          tar -xJf llvm.tar.xz -C src `
+            "llvm-project-$v.src/llvm" "llvm-project-$v.src/mlir" "llvm-project-$v.src/cmake"
+          Remove-Item llvm.tar.xz
+          Get-PSDrive D | ForEach-Object { "D: 剩余 $([math]::Round($_.Free / 1GB, 1)) GB" }
+
+      - name: CMake configure (Ninja + MSVC cl + /utf-8)
+        shell: pwsh
+        run: |
+          $v = $env:LLVM_VERSION
+          cmake -G Ninja -S "src/llvm-project-$v.src/llvm" -B build `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER=cl `
+            -DCMAKE_CXX_COMPILER=cl `
+            "-DCMAKE_C_FLAGS=/utf-8" `
+            "-DCMAKE_CXX_FLAGS=/utf-8" `
+            -DCMAKE_CXX_VISIBILITY_PRESET=hidden `
+            -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON `
+            -DCMAKE_INSTALL_PREFIX="$PWD/install" `
+            -DLLVM_ENABLE_PROJECTS=mlir `
+            -DLLVM_TARGETS_TO_BUILD=host `
+            -DLLVM_INCLUDE_EXAMPLES=OFF `
+            -DLLVM_INCLUDE_TESTS=OFF `
+            -DLLVM_INCLUDE_BENCHMARKS=OFF `
+            -DLLVM_INCLUDE_DOCS=OFF `
+            -DMLIR_ENABLE_BINDINGS_PYTHON=OFF `
+            -DLLVM_BUILD_LLVM_DYLIB=OFF `
+            -DMLIR_BUILD_MLIR_C_DYLIB=OFF `
+            -DLLVM_INSTALL_UTILS=ON `
+            -DLLVM_ENABLE_ZSTD=OFF `
+            -DLLVM_ENABLE_LIBXML2=OFF `
+            -DLLVM_ENABLE_DIA_SDK=OFF
+          if ($LASTEXITCODE -ne 0) { throw "CMake 配置失败" }
+
+      - name: Build (Ninja, ~2.5-3.5 h on 4 cores)
+        shell: pwsh
+        run: |
+          $startTime = Get-Date
+          cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
+          if ($LASTEXITCODE -ne 0) { throw "构建失败" }
+          "构建耗时: $([math]::Round(((Get-Date) - $startTime).TotalMinutes, 1)) 分钟"
+
+      - name: Install
+        shell: pwsh
+        run: |
+          cmake --install build
+          if ($LASTEXITCODE -ne 0) { throw "安装失败" }
+          & install\bin\llvm-config.exe --version
+
+      - name: Free disk (delete build tree before packaging)
+        shell: pwsh
+        run: |
+          Remove-Item build -Recurse -Force
+          Get-PSDrive D | ForEach-Object { "D: 剩余 $([math]::Round($_.Free / 1GB, 1)) GB" }
+
+      - name: Package (zip)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path pkg\bin, pkg\lib | Out-Null
+          Copy-Item install\bin\llvm-config.exe pkg\bin\
+          Copy-Item install\bin\llvm-tblgen.exe pkg\bin\
+          Copy-Item install\bin\mlir-tblgen.exe pkg\bin\
+          Copy-Item install\include pkg -Recurse
+          Copy-Item install\lib\*.lib pkg\lib\
+          $zip = "mlir-$env:LLVM_VERSION-windows-x86_64.zip"
+          Compress-Archive -Path pkg\* -DestinationPath $zip -Force
+          "$zip: $([math]::Round((Get-Item $zip).Length / 1MB, 0)) MB"
+
+      - name: Upload to release
+        shell: pwsh
+        run: |
+          gh release upload mlir-deps "mlir-$env:LLVM_VERSION-windows-x86_64.zip" --clobber -R $env:GITHUB_REPOSITORY
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   verify:
-    name: Verify MLIR package
-    needs: build-linux
-    runs-on: ubuntu-latest
+    name: Verify release assets (${{ matrix.os }})
+    needs: [build-linux, build-windows]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - name: Download and test
+      - name: Download + verify (Linux)
+        if: runner.os == 'Linux'
         run: |
-          mkdir -p tools/llvm/install
-          gh release download mlir-deps -p "mlir-*-linux-*" -D tools/llvm/install --clobber
-          tar -xzf tools/llvm/install/mlir-*.tar.gz -C tools/llvm/install
-          export LLVM_CONFIG_PATH=tools/llvm/install/bin/llvm-config
-          llvm-config --version
+          mkdir -p mlir-check
+          gh release download mlir-deps -R "$GITHUB_REPOSITORY" -p "mlir-*-linux-*" -D mlir-check --clobber
+          tar -xzf mlir-check/mlir-*.tar.gz -C mlir-check
+          ./mlir-check/bin/llvm-config --version
+          test -f mlir-check/include/mlir-c/IR.h
+          test -n "$(ls mlir-check/lib/libMLIRCAPI*.a | head -1)"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download + verify (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path mlir-check | Out-Null
+          gh release download mlir-deps -R $env:GITHUB_REPOSITORY -p "mlir-*-windows-*" -D mlir-check --clobber
+          $zip = Get-ChildItem mlir-check\mlir-*.zip | Select-Object -First 1
+          Expand-Archive $zip.FullName mlir-check -Force
+          & mlir-check\bin\llvm-config.exe --version
+          if (-not (Test-Path mlir-check\include\mlir-c\IR.h)) { throw "缺 mlir-c 头文件" }
+          if (-not (Get-ChildItem mlir-check\lib\MLIRCAPI*.lib -ErrorAction SilentlyContinue)) { throw "缺 MLIRCAPI 库" }
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
