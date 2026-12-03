@@ -22,7 +22,11 @@ jobs:
   msrv:                      # 门禁 1：Rust 1.100.1 + --locked
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.1
+      # 1.100.1 太新，action 仓库还没建分支；官方做法 @master + with.toolchain。
+      # 我们再进一步 pin 到 master 的 commit SHA，保证 action 代码也可复现。
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.1
       - run: cargo build --locked --all-targets
       - run: cargo test --locked --all-targets
 
