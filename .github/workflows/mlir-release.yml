@@ -238,7 +238,9 @@ jobs:
           Remove-Item build -Recurse -Force
           Get-PSDrive D | ForEach-Object { "D: 剩余 $([math]::Round($_.Free / 1GB, 1)) GB" }
 
-      - name: Package (zip)
+      - name: Assemble package tree (bin + include + lib)
+        # pkg/ 的结构 = 发布 zip 的结构：bin/{llvm-config,llvm-tblgen,mlir-tblgen}.exe
+        # + 完整 include/ + 全部 .lib——mlir-sys/tblgen 构建自洽所需
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path pkg\bin, pkg\lib | Out-Null
@@ -247,9 +249,40 @@ jobs:
           Copy-Item install\bin\mlir-tblgen.exe pkg\bin\
           Copy-Item install\include pkg -Recurse
           Copy-Item install\lib\*.lib pkg\lib\
+          # 自检：包内 llvm-config 必须独立可跑
+          & pkg\bin\llvm-config.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "pkg 内 llvm-config 无法运行" }
+          "pkg 大小: $([math]::Round(((Get-ChildItem pkg -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB), 0)) MB"
+
+      # 产物树上传 artifact——打包（zip + release）拆到独立 job：
+      # 打包脚本再出任何错，只需重跑几分钟的 package job，不再重烧 2 小时构建。
+      - name: Upload package tree as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlir-package-windows
+          path: pkg
+          if-no-files-found: error
+
+  package-windows:
+    name: Package + publish MLIR (Windows x86_64)
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download package tree artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mlir-package-windows
+          path: pkg
+
+      - name: Compress (zip)
+        shell: pwsh
+        run: |
           $zip = "mlir-$env:LLVM_VERSION-windows-x86_64.zip"
           Compress-Archive -Path pkg\* -DestinationPath $zip -Force
-          "$zip: $([math]::Round((Get-Item $zip).Length / 1MB, 0)) MB"
+          # 注意：PowerShell 里 "${var}:" 必须花括号——裸 "$var:" 会被解析为
+          # 驱动器语法（$env: 同类），解析期直接 ParserError。上一轮就栽在这。
+          "${zip}: $([math]::Round((Get-Item $zip).Length / 1MB, 0)) MB"
 
       - name: Upload to release
         shell: pwsh
@@ -260,7 +293,7 @@ jobs:
 
   verify:
     name: Verify release assets (${{ matrix.os }})
-    needs: [build-linux, build-windows]
+    needs: [build-linux, package-windows]
     strategy:
       fail-fast: false
       matrix:
