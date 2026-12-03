@@ -99,18 +99,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - name: Download LLVM source (llvm/ mlir/ cmake/ libc/ only)
+      - name: Download LLVM source (llvm/ mlir/ cmake/ libc/ third-party/ only)
         run: |
           curl -sL --retry 3 -o llvm.tar.xz \
             "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/llvm-project-${LLVM_VERSION}.src.tar.xz"
           mkdir -p src
-          # libc/ 仅 27 MB：LLVM 23 的 CMakeLists 无条件要求 llvm-libc-common-utilities
-          # （INTERFACE 目标，不编译 libc 代码——见 llvm/CMakeLists.txt:738-741）
+          # 逐个成员说明（读源码确认过，非猜测）：
+          #   cmake/     — 构建模块（HandleLLVMOptions 等）
+          #   libc/      — LLVM 23 无条件要求 llvm-libc-common-utilities（llvm/CMakeLists.txt:738-741），
+          #               且 LLVMSupport 的 include 路径直接引用 ../libc（lib/Support/CMakeLists.txt:407）
+          #   third-party/ — LLVMSupport 的 SipHash.cpp 无条件 include siphash/SipHash.h
+          #               （lib/Support/CMakeLists.txt:406 → ${LLVM_THIRD_PARTY_DIR}/siphash/include）
+          #   unittest / benchmark 子目录有 LLVM_INCLUDE_TESTS/BENCHMARKS 守卫（均已关），全抽仅为保险
+          # mlir-rewrite 里的 ../../../clang/include 是死引用（无源码 include clang 头），无需抽 clang
           tar -xJf llvm.tar.xz -C src \
             "llvm-project-${LLVM_VERSION}.src/llvm" \
             "llvm-project-${LLVM_VERSION}.src/mlir" \
             "llvm-project-${LLVM_VERSION}.src/cmake" \
-            "llvm-project-${LLVM_VERSION}.src/libc"
+            "llvm-project-${LLVM_VERSION}.src/libc" \
+            "llvm-project-${LLVM_VERSION}.src/third-party"
           rm llvm.tar.xz
           df -h .
 
@@ -167,16 +174,17 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         # 提供 cl / link / ml64 / rc + INCLUDE / LIB / WindowsSdkDir 环境
 
-      - name: Download LLVM source (llvm/ mlir/ cmake/ libc/ only)
+      - name: Download LLVM source (llvm/ mlir/ cmake/ libc/ third-party/ only)
         shell: pwsh
         run: |
           $v = $env:LLVM_VERSION
           curl.exe -sL --retry 3 -o llvm.tar.xz `
             "https://github.com/llvm/llvm-project/releases/download/llvmorg-$v/llvm-project-$v.src.tar.xz"
           New-Item -ItemType Directory -Force -Path src | Out-Null
-          # libc/ 仅 27 MB：LLVM 23 的 CMakeLists 无条件要求 llvm-libc-common-utilities
+          # 成员清单依据见 Linux job 注释（libc/third-party 为 LLVMSupport 的硬依赖）
           tar -xJf llvm.tar.xz -C src `
-            "llvm-project-$v.src/llvm" "llvm-project-$v.src/mlir" "llvm-project-$v.src/cmake" "llvm-project-$v.src/libc"
+            "llvm-project-$v.src/llvm" "llvm-project-$v.src/mlir" "llvm-project-$v.src/cmake" `
+            "llvm-project-$v.src/libc" "llvm-project-$v.src/third-party"
           Remove-Item llvm.tar.xz
           Get-PSDrive D | ForEach-Object { "D: 剩余 $([math]::Round($_.Free / 1GB, 1)) GB" }
 
