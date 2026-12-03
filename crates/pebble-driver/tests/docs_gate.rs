@@ -40,6 +40,7 @@ const CHAPTERS: &[&str] = &[
     "ch14-mlir初探.md",
     "ch15-native执行与差分.md",
     "ch16-native后端落地.md",
+    "ch17-melior接入.md",
     "appendix-ci-发布门禁.md",
 ];
 
@@ -169,6 +170,9 @@ fn tutorial_referenced_assets_exist() {
         "crates/pebble-mlir/tests/differential.rs",
         // ch16：native 后端落地
         "crates/pebble-driver/tests/realtime_diff.rs",
+        // ch17：melior 接入（IR 对象构建 + MLIR 预编译发布管道）
+        "crates/pebble-mlir/src/jit.rs",
+        ".github/workflows/mlir-release.yml",
         "crates/pebble-driver/tests/differential.rs",
         "crates/pebble-parser/tests/recovery.rs",
         "crates/pebble-driver/tests/diagnostics.rs",
