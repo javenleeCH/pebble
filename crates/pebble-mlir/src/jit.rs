@@ -2,9 +2,12 @@
 //!
 //! ch14 生成了 MLIR **文本**（审计工件）；本章构建**真正的 MLIR IR 对象**。
 //! 这是「melior 接入」的实质性一步：证明 IR 构建路径在 Windows 上可走通。
+//!
+//! 前提：`--features melior` 且系统上有 MLIR C 库
+//! （Windows: tools/llvm/install；Linux: apt install libmlir-dev）
 
 #[cfg(feature = "melior")]
-pub mod jit {
+mod melior_impl {
     use melior::{
         Context,
         dialect::{DialectRegistry, arith, func},
@@ -74,27 +77,21 @@ pub mod jit {
 
         Ok(format!("{}", module.as_operation()))
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn build_and_verify_add() {
-            let text = build_add_function().expect("构建 MLIR add 函数");
-            println!("{}", text);
-            assert!(text.contains("arith.addi"), "应含 addi:\n{}", text);
-            assert!(text.contains("func.func"), "应含 func.func:\n{}", text);
-        }
-    }
 }
 
-#[cfg(not(feature = "melior"))]
-pub mod jit {
-    pub fn melior_not_enabled() -> ! {
-        panic!(
-            "melior feature 未启用。运行:\n  cargo build -p pebble-mlir --features melior\n\
-             并确保 LLVM_CONFIG_PATH 指向 llvm-config（或其在 PATH 中）"
-        )
+#[cfg(feature = "melior")]
+pub use melior_impl::build_add_function;
+
+#[cfg(test)]
+#[cfg(feature = "melior")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_and_verify_add() {
+        let text = build_add_function().expect("构建 MLIR add 函数");
+        println!("{}", text);
+        assert!(text.contains("arith.addi"), "应含 addi:\n{}", text);
+        assert!(text.contains("func.func"), "应含 func.func:\n{}", text);
     }
 }
