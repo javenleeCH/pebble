@@ -567,6 +567,7 @@ dependencies = [
  "pebble-diagnostic",
  "pebble-hir",
  "pebble-parser",
+ "pebble-runtime",
  "pebble-semantics",
 ]
 
@@ -575,6 +576,16 @@ name = "pebble-parser"
 version = "0.2.0"
 dependencies = [
  "pebble-diagnostic",
+]
+
+[[package]]
+name = "pebble-runtime"
+version = "0.2.0"
+dependencies = [
+ "pebble-diagnostic",
+ "pebble-hir",
+ "pebble-parser",
+ "pebble-semantics",
 ]
 
 [[package]]

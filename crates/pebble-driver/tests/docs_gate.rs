@@ -43,6 +43,7 @@ const CHAPTERS: &[&str] = &[
     "ch17-melior接入.md",
     "ch18-jit执行与机器码差分.md",
     "ch19-jit接入管道.md",
+    "ch20-aot骨架.md",
     "appendix-ci-发布门禁.md",
 ];
 
@@ -166,9 +167,9 @@ fn tutorial_referenced_assets_exist() {
         "crates/pebble-hir/src/physical.rs",
         "crates/pebble-mlir/src/lib.rs",
         "crates/pebble-mlir/Cargo.toml",
-        // ch15：Native 执行与跨后端差分
-        "crates/pebble-mlir/src/eval.rs",
-        "crates/pebble-mlir/src/exec.rs",
+        // ch15：Native 执行与跨后端差分（ch20 骨架迁入 pebble-runtime，路径随之）
+        "crates/pebble-runtime/src/eval.rs",
+        "crates/pebble-runtime/src/exec.rs",
         "crates/pebble-mlir/tests/differential.rs",
         // ch16：native 后端落地
         "crates/pebble-driver/tests/realtime_diff.rs",
@@ -178,7 +179,14 @@ fn tutorial_referenced_assets_exist() {
         // ch18：JIT 执行与机器码差分（文件同 ch17 jit.rs，无新增伴随文件）
         // ch19：JIT 接进执行管道
         "crates/pebble-mlir/src/jit_expr.rs",
+        "crates/pebble-mlir/src/jit_engine.rs",
         "crates/pebble-mlir/tests/jit_pipeline.rs",
+        // ch20：AOT 骨架——.o 落盘、pebble-runtime、rustc 直驱链接
+        "crates/pebble-mlir/src/aot_compile.rs",
+        "crates/pebble-mlir/tests/aot_pipeline.rs",
+        "crates/pebble-runtime/Cargo.toml",
+        "crates/pebble-runtime/src/lib.rs",
+        "crates/pebble-runtime/src/aot.rs",
         "crates/pebble-driver/tests/differential.rs",
         "crates/pebble-parser/tests/recovery.rs",
         "crates/pebble-driver/tests/diagnostics.rs",

@@ -6,6 +6,8 @@ rust-version.workspace = true
 
 [dependencies]
 pebble-hir = { path = "../pebble-hir" }
+# ch20：骨架与编组迁移到 pebble-runtime（AOT 的库半边），本 crate re-export 维持旧路径。
+pebble-runtime = { path = "../pebble-runtime" }
 # ch17: melior 是 MLIR C API 的 Rust 绑定。
 # 需要 LLVM/MLIR 23 的 C 库和头文件在系统上可用。
 # Linux: brew install llvm@23 或 apt install libmlir-dev

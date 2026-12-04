@@ -16,16 +16,27 @@
 //! - 不做向量化循环（batch 级的 scf.for，留给后续）
 //! - 不做 null 传播守卫的 SSA 编码（guard 注释占位）
 
-pub mod eval;
-pub mod exec;
+// ch20：骨架迁入 pebble-runtime（AOT 的库半边），这里 re-export 维持旧路径——
+// 模块路径（`pebble_mlir::eval::…`）与条目路径（`pebble_mlir::Value`）都保持可用，
+// ch15-19 的测试与 driver 不需要改 import。
+pub use pebble_runtime::aot;
+pub use pebble_runtime::eval;
+pub use pebble_runtime::exec;
+
+#[cfg(feature = "mlir-jit")]
+pub mod aot_compile;
 pub mod jit;
+#[cfg(feature = "mlir-jit")]
+pub mod jit_engine;
 #[cfg(feature = "mlir-jit")]
 pub mod jit_expr;
 
-pub use eval::{EvalError, Row, Value, eval_expr};
-pub use exec::{ExprEngine, InterpreterEngine, NativeResult, execute_plan};
 #[cfg(feature = "mlir-jit")]
-pub use exec::{JitEngine, execute_plan_jit};
+pub use jit_engine::{JitEngine, execute_plan_jit};
+pub use pebble_runtime::{EvalError, Row, Value, eval_expr};
+pub use pebble_runtime::{
+    ExprEngine, InterpreterEngine, NativeResult, execute_plan, execute_plan_with,
+};
 
 use pebble_hir::{
     AggCallH, AggFunc, BinOp, BuiltinFn, Literal, PhysicalOperator, PhysicalPlan, THirExpr, Type,

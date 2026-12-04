@@ -284,4 +284,174 @@ mod tests {
             }
         }
     }
+
+    /// ch20 前置探针：AOT 的两个未证环节一次验完。
+    ///
+    /// 1. `dump_to_object_file` 能把 LLVM 方言模块落成宿主对象文件（Windows=x64 COFF）；
+    /// 2. `rustc -C link-arg=<obj>` 能把它链进独立 exe，i128 结果按 C ABI 正确往返
+    ///    （MSVC x64 下 i128 经 sret 指针传递——两侧同为 LLVM ABI 降级，应一致）。
+    ///
+    /// 探针跑通才动工正式实现（aot.rs + pebble-runtime）——这是「骨架先行」纪律
+    /// 在编译器自己身上的应用：先证明发射与链接的最窄路径，再铺全。
+    #[test]
+    fn probe_dump_object_and_rustc_link() {
+        use melior::{
+            Context, dialect::DialectRegistry, ir::Module, ir::operation::OperationLike, pass,
+            utility::register_all_dialects,
+        };
+
+        // 与 CHECKED_ADD_MLIR 同体，但符号名独立（探针不污染正式名字空间）
+        const PROBE_MLIR: &str = r#"
+        module {
+          func.func @pebble_probe_add(%a: i64, %b: i64) -> i128
+              attributes { llvm.emit_c_interface } {
+            %c0 = arith.constant 0 : i64
+            %sum = arith.addi %a, %b : i64
+            %xa = arith.xori %sum, %a : i64
+            %xb = arith.xori %sum, %b : i64
+            %bad = arith.andi %xa, %xb : i64
+            %ovf = arith.cmpi slt, %bad, %c0 : i64
+            %val = arith.select %ovf, %c0, %sum : i64
+            %valw = arith.extui %val : i64 to i128
+            %flagw = arith.extui %ovf : i1 to i128
+            %c64 = arith.constant 64 : i128
+            %shifted = arith.shli %flagw, %c64 : i128
+            %res = arith.ori %shifted, %valw : i128
+            return %res : i128
+          }
+        }
+        "#;
+
+        let registry = DialectRegistry::new();
+        register_all_dialects(&registry);
+        let context = Context::new();
+        context.append_dialect_registry(&registry);
+        context.load_all_available_dialects();
+
+        let mut module = Module::parse(&context, PROBE_MLIR).expect("探针模块解析失败");
+        assert!(module.as_operation().verify(), "探针 IR 验证失败");
+
+        let pass_manager = pass::PassManager::new(&context);
+        pass_manager.add_pass(pass::conversion::create_to_llvm());
+        pass_manager
+            .run(&mut module)
+            .expect("探针 convert-to-llvm 失败");
+
+        // enable_object_dump=true：允许引擎把编译产物落盘
+        let engine = melior::ExecutionEngine::new(&module, 2, &[], true, false)
+            .expect("探针 ExecutionEngine 创建失败");
+
+        // 先 invoke 一次（触发编译；不同 MLIR 版本的 dump 语义可能依赖「已编译」）
+        let mut a = 1i64;
+        let mut b = 2i64;
+        let mut packed: i128 = 0;
+        unsafe {
+            engine
+                .invoke_packed(
+                    "pebble_probe_add",
+                    &mut [
+                        &mut a as *mut i64 as *mut (),
+                        &mut b as *mut i64 as *mut (),
+                        &mut packed as *mut i128 as *mut (),
+                    ],
+                )
+                .expect("探针 invoke 失败");
+        }
+        assert_eq!((packed as i64, (packed >> 64) != 0), (3, false));
+
+        // （lookup 实验的结论，已验证：`engine.lookup(name)` 返回的是裸名
+        //   符号（ciface 体，SysV 风格 i128 返回），不是 packed 包装——
+        //   所以 AOT 侧只能直接 extern 声明 `_mlir_<name>` 符号，无法借
+        //   lookup 拿到与 invoke_packed 相同的入口。）
+
+        // 1. 落盘对象文件
+        let out_dir = std::env::temp_dir().join("pebble-aot-probe");
+        std::fs::create_dir_all(&out_dir).expect("创建探针目录失败");
+        let obj = out_dir.join("probe.o");
+        let _ = std::fs::remove_file(&obj);
+        engine.dump_to_object_file(obj.to_str().expect("路径转 UTF-8"));
+        assert!(
+            obj.exists(),
+            "对象文件未生成：{}（dump_to_object_file 静默失败？）",
+            obj.display()
+        );
+        let bytes = std::fs::read(&obj).expect("读取对象文件失败");
+        assert!(bytes.len() > 64, "对象文件过小：{} 字节", bytes.len());
+        // 宿主是 Windows x64：COFF，机器类型 0x8664（小端 64 86）
+        assert_eq!(&bytes[0..2], &[0x64, 0x86], "不是 x64 COFF 对象文件");
+
+        // 2. 生成独立 exe 的源码并 rustc 直驱链接。
+        //
+        //    **ABI 教训（本探针的第一个发现）**：MLIR 的 C 接口包装
+        //    （`_mlir_ciface_*` / 裸名 `pebble_probe_add`）对 i128 返回走
+        //    RAX:RDX 寄存器对（SysV 风格）；rustc 的 windows-msvc 目标对
+        //    extern "C" i128 返回走 sret 隐藏指针（Win64 风格）——两侧
+        //    LLVM 降级不一致，直接声明 extern "C" -> i128 会拿到未写过的
+        //    栈内存（探针实测：三组边界全错）。
+        //
+        //    正确入口是 **packed ABI**：`_mlir_<name>` 符号，单参数 = 指针
+        //    数组（参数指针在前、结果槽在后）——`invoke_packed` 调用的就是
+        //    它，ch18/19 已在进程内证明可靠。AOT 与 JIT 共用同一 ABI：
+        //    编组代码只有一份，才不会出现「同一坑踩两次」。
+        let main_rs = out_dir.join("probe_main.rs");
+        std::fs::write(
+            &main_rs,
+            r#"
+extern "C" {
+    fn _mlir_pebble_probe_add(args: *mut *mut ());
+}
+fn call(a: i64, b: i64) -> (i64, bool) {
+    let mut r: i128 = 0;
+    let mut a = a;
+    let mut b = b;
+    let mut slots: [*mut (); 3] = [
+        &mut a as *mut i64 as *mut (),
+        &mut b as *mut i64 as *mut (),
+        &mut r as *mut i128 as *mut (),
+    ];
+    unsafe { _mlir_pebble_probe_add(slots.as_mut_ptr()) };
+    (r as i64, (r >> 64) != 0)
+}
+fn main() {
+    let (v1, n1) = call(1, 2);
+    let (v2, n2) = call(i64::MAX, 1);
+    let (v3, n3) = call(i64::MIN, 0);
+    println!("{v1} {n1}\n{v2} {n2}\n{v3} {n3}");
+}
+"#,
+        )
+        .expect("写出探针 main 失败");
+
+        let exe = out_dir.join("probe.exe");
+        let _ = std::fs::remove_file(&exe);
+        let link_arg = format!("-Clink-arg={}", obj.display());
+        let status = std::process::Command::new("rustc")
+            .arg(&main_rs)
+            .arg("-o")
+            .arg(&exe)
+            .arg(&link_arg)
+            .arg("--edition=2021")
+            .status()
+            .expect("启动 rustc 失败");
+        assert!(status.success(), "rustc 链接探针 exe 失败：{status:?}");
+        assert!(exe.exists(), "exe 未生成：{}", exe.display());
+
+        // 3. 运行 exe：i128 C ABI 的三组边界（普通 / 上溢→null / MIN+0 不溢出）
+        let output = std::process::Command::new(&exe)
+            .output()
+            .expect("运行探针 exe 失败");
+        assert!(
+            output.status.success(),
+            "探针 exe 退出码异常：{:?}\nstderr: {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert_eq!(
+            lines,
+            vec!["3 false", "0 true", "-9223372036854775808 false"],
+            "AOT 探针 exe 输出与 checked-null 语义不符：{stdout:?}"
+        );
+    }
 }

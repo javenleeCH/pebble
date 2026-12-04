@@ -356,4 +356,15 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 - 三方闭环：DuckDB ≡ 解释器（ch16）+ 解释器 ≡ 机器码（本章）+ **DuckDB ≡ 机器码端到端**（`realtime_diff` 新测试直证两端）。
 - 表达式级差分抓出第二个真 bug：`i64 as u128` 符号扩展让负数金额被编组成 null——两个整管道差分均未发现（`&&` 定义性 false 恰好吸收了同错），逐行细粒度测试抓到。修复 `as u64 as u128`。结论入教程：管道差分证结果一致，表达式差分证路径一致。
 - receipt：`actual_engine.name = native-jit`——机器码执行进入证据链；非 feature 构建诚实报错。
-- 诚实边界（ch20 逐项搬空）：表达式子集（无 f64/Sub/Mul/Div/cast/if）、聚合状态机在宿主（与主流引擎的 codegen 边界一致）、逐行编组无向量化。
+- 诚实边界（ch21 逐项搬空）：表达式子集（无 f64/Sub/Mul/Div/cast/if）、聚合状态机在宿主（与主流引擎的 codegen 边界一致）、逐行编组无向量化。
+
+### 7.8 M4-AOT 执行状态（2026-12-04，教程第 20 章）
+
+**AOT 骨架已落地**（三方差分 2 测全绿，随 mlir gate 双平台门禁化）：`00_m0_revenue` 可编译成独立 `pipeline.exe` 运行，与解释器/JIT 逐行一致（含 null 密集变体）。
+
+- 形态：`pipeline.exe = query.o（表达式机器码）+ pebble-runtime（骨架静态库）+ 生成的 shim`——与 clang 链 CRT 同构；链接由 rustc 直驱（`-Clink-arg` 传对象文件）。
+- 新 crate `pebble-runtime`：骨架（exec）、解释器（eval）、编组（aot）迁入——单一事实源，pebble-mlir 依赖并 re-export 维持旧路径；jit_engine（melior 侧）留编译器侧。三个引擎（解释器/JIT/AOT）实现同一 `ExprEngine`。
+- **packed ABI 教训（实测）**：MLIR 的 C 接口包装对 i128 返回走 RAX:RDX（SysV 风格），rustc 的 windows-msvc 期望 sret（Win64 风格）——直接 extern 声明拿到未写过的栈内存。AOT 调 `_mlir_<name>` packed 符号（指针数组 ABI，与 invoke_packed 同约定），编组与 JIT 共一份。
+- 计划是数据：exe 以 `include_bytes!` 嵌入 canonical.hir，启动时反序列化 + lower；被编译的只有行级表达式（ch19 边界的 AOT 化）。
+- 顺手修复两个 ch19 潜伏 bug（均为「静默错」）：VectorExtend 吞引擎错误（字符串绑定整列无声消失）→ `eval_field_or` 短路 + 错误传播；count(x) 把 Err 当非空计数 → 显式传播。
+- 诚实边界（ch21+ 搬空）：表达式子集同 ch19、算子骨架在宿主、逐行编组、`pebble compile` CLI 与 receipt 集成在 ch25、机器码为派生工件（被审哈希对象仍是 canonical MLIR 文本）。

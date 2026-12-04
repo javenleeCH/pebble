@@ -1,8 +1,9 @@
-//! Native 管道执行器（ch15/19）：算子骨架 + 可插拔表达式引擎。
+//! Native 管道执行器（ch15/19，ch20 迁入 pebble-runtime）：算子骨架 + 可插拔表达式引擎。
 //!
 //! ch15：`InterpreterEngine`——树遍历解释器逐行求值（正确性基准）。
-//! ch19：`JitEngine`——表达式编译成 MLIR 机器码（`--features mlir-jit`）。
-//! **同一个算子骨架**，两种表达式执行器；差分测试要求两者逐行一致。
+//! ch19：`JitEngine`——表达式编译成 MLIR 机器码（在 pebble-mlir，`--features mlir-jit`）。
+//! ch20：`AotEngine`——rustc 链接进独立 exe 的机器码（在 [`crate::aot`]）。
+//! **同一个算子骨架**（本文件），三种表达式执行器；差分测试要求逐行一致。
 //!
 //! 支持的算子（M0 demo 全覆盖）：
 //! Scan(Csv) / VectorFilter / VectorExtend / Project / Sort / Limit /
@@ -15,7 +16,7 @@ use std::collections::BTreeMap;
 
 // ---------- 表达式引擎（ch19）：骨架不变，引擎可插拔 ----------
 
-/// 表达式执行引擎。算子骨架只依赖本 trait——解释器与 JIT 是同一骨架的两个实现。
+/// 表达式执行引擎。算子骨架只依赖本 trait——解释器、JIT、AOT 是同一骨架的三个实现。
 pub trait ExprEngine {
     /// 对一行求值一个表达式。
     fn eval(&self, expr: &THirExpr, row: &Row) -> Result<Value, String>;
@@ -35,55 +36,11 @@ impl ExprEngine for InterpreterEngine {
     }
 }
 
-/// 纯字段引用 = 行取值——两种引擎共用同一短路（表达式层没有计算可编）。
+/// 纯字段引用 = 行取值——所有引擎共用同一短路（表达式层没有计算可编）。
 fn eval_field_or<E: ExprEngine>(engine: &E, expr: &THirExpr, row: &Row) -> Result<Value, String> {
     match expr {
         THirExpr::Field { field, .. } => Ok(row.get(field).cloned().unwrap_or(Value::Null)),
         _ => engine.eval(expr, row),
-    }
-}
-
-/// MLIR JIT 引擎（ch19）：表达式 → MLIR 文本 → LLVM 方言 → 机器码。
-/// 惰性编译 + 按表达式地址缓存（编译一次，调用多次）。
-///
-/// 生命周期：缓存以表达式地址为键——引擎只在一次 `execute_plan_jit` 调用内存活，
-/// 计划（及其表达式）必然比引擎活得久。
-#[cfg(feature = "mlir-jit")]
-pub struct JitEngine {
-    cache: std::cell::RefCell<
-        std::collections::HashMap<usize, std::sync::Arc<crate::jit_expr::JitExpr>>,
-    >,
-}
-
-#[cfg(feature = "mlir-jit")]
-impl JitEngine {
-    pub fn new() -> Self {
-        Self {
-            cache: std::cell::RefCell::new(std::collections::HashMap::new()),
-        }
-    }
-}
-
-#[cfg(feature = "mlir-jit")]
-impl ExprEngine for JitEngine {
-    fn eval(&self, expr: &THirExpr, row: &Row) -> Result<Value, String> {
-        let key = expr as *const THirExpr as usize;
-        let compiled = {
-            let cache = self.cache.borrow();
-            cache.get(&key).cloned()
-        };
-        let compiled = match compiled {
-            Some(c) => c,
-            None => {
-                let c = std::sync::Arc::new(crate::jit_expr::JitExpr::compile(expr)?);
-                self.cache.borrow_mut().insert(key, c.clone());
-                c
-            }
-        };
-        compiled.eval_row(row)
-    }
-    fn name(&self) -> &'static str {
-        "mlir-jit"
     }
 }
 
@@ -224,9 +181,12 @@ pub fn execute_plan_with<E: ExprEngine>(
             PhysicalOperator::VectorExtend { bindings, .. } => {
                 for row in rows.iter_mut() {
                     for (fid, _, expr) in bindings {
-                        if let Ok(v) = engine.eval(expr, row) {
-                            row.insert(*fid, v);
-                        }
+                        // 纯字段引用短路（含字符串字段复制——机器码 ABI 不回传字符串，
+                        // 短路让所有引擎语义一致）；计算表达式进引擎，错误**传播**
+                        // （ch20 修复：原来 `if let Ok` 会静默丢绑定——字符串绑定
+                        // 在 JIT 下整列消失，比报错危险得多）。
+                        let v = eval_field_or(engine, expr, row)?;
+                        row.insert(*fid, v);
                     }
                 }
                 // 更新列信息：新字段追加
@@ -306,13 +266,6 @@ pub fn execute_plan(plan: &PhysicalPlan, csv_text: &str) -> Result<NativeResult,
     execute_plan_with(&InterpreterEngine, plan, csv_text)
 }
 
-/// MLIR JIT 引擎的入口（ch19）：谓词等真计算走机器码；
-/// 纯字段引用由骨架短路（两种引擎同语义）。
-#[cfg(feature = "mlir-jit")]
-pub fn execute_plan_jit(plan: &PhysicalPlan, csv_text: &str) -> Result<NativeResult, String> {
-    execute_plan_with(&JitEngine::new(), plan, csv_text)
-}
-
 /// 哈希聚合：按键分组，逐组计算绑定。
 fn hash_aggregate<E: ExprEngine>(
     engine: &E,
@@ -375,11 +328,15 @@ fn eval_aggregate<E: ExprEngine>(
     match call.func {
         AggFunc::Count => {
             if let Some(arg) = &call.arg {
-                // count(x)：非空计数
-                let count = rows
-                    .iter()
-                    .filter(|r| !matches!(engine.eval(arg, r), Ok(Value::Null)))
-                    .count();
+                // count(x)：非空计数。求值错误传播（ch20 修复：原来 filter 里
+                // `!matches!(engine.eval(..), Ok(Null))` 会把 Err 误当「非空」
+                // 计入——引擎失败的行不该被算进 count）。
+                let mut count = 0usize;
+                for r in rows {
+                    if !matches!(engine.eval(arg, r)?, Value::Null) {
+                        count += 1;
+                    }
+                }
                 Ok(Value::I64(count as i64))
             } else {
                 // count()：行数

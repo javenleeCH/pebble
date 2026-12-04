@@ -22,6 +22,7 @@
 //! And/Or（Kleene）、Not、IsNull、Add（checked-null，ch18 惯用法）。
 //! f64 / Sub / Mul / Div / cast / if 是后续章的模板复用点（诚实边界）。
 
+use crate::aot::{BaseType, ParamKind, marshal, unmarshal};
 use crate::eval::{Row, Value};
 use melior::{
     Context,
@@ -34,19 +35,9 @@ use pebble_hir::{BinOp, BuiltinFn, Literal, THirExpr, Type, UnaryOp};
 use std::collections::HashMap;
 
 // ---------- 签名：参数怎么从 Row 编组进 JIT 槽 ----------
+// ParamKind/BaseType 与编组实现都在 pebble_runtime::aot——JIT 与 AOT 共一份
+// （编组出过真 bug：i64 as u128 符号扩展；两份实现 = 差分保不住 ABI 一致性）。
 
-enum ParamKind {
-    /// 可空/非空 i64 或 bool 字段 → packed i128 参数
-    FieldPacked(u32),
-    /// 字符串字段 → (ptr, len) 两个参数
-    FieldStrPtr(u32),
-    FieldStrLen(u32),
-    /// 字符串字面量 #i → (ptr, len) 由宿主传入（字面量本体挂在 JitExpr 上保活）
-    LitStrPtr(usize),
-    LitStrLen(usize),
-}
-
-/// 字段在函数签名里的位置：数值/布尔占一个 packed 槽；字符串占 (ptr, len) 两槽。
 enum FieldParam {
     Packed(String),
     Str(String, String),
@@ -59,7 +50,7 @@ pub struct JitExpr {
     string_literals: Vec<String>,
     engine: melior::ExecutionEngine,
     /// 表达式静态结果类型（决定解包方式）
-    result_ty: Type,
+    result_base: BaseType,
 }
 
 // ---------- 代码生成状态 ----------
@@ -470,13 +461,6 @@ fn gen_binary(
 
 // ---------- 类型辅助 ----------
 
-enum BaseType {
-    I64,
-    F64,
-    Bool,
-    Str,
-}
-
 fn base_type(ty: &Type) -> BaseType {
     match ty {
         Type::I64 => BaseType::I64,
@@ -503,168 +487,135 @@ fn expr_ty(expr: &THirExpr) -> &Type {
     }
 }
 
+// ---------- 代码生成产物（JIT 与 AOT 的共同中间层，ch20） ----------
+
+/// 一个表达式的代码生成产物：函数文本 + 编组元数据。
+///
+/// JIT：单函数模块 → ExecutionEngine（ch19 路径，行为不变）。
+/// AOT：多函数模块 → dump 成 `.o` 落盘（ch20 路径）——**同一份代码生成**，
+/// 两种「后端调用」，这是 AOT 章节能短平快落地的全部原因。
+pub(crate) struct ExprCode {
+    /// 完整的 `func.func @<name>(…) -> i128 attributes {…} {…}` 文本
+    pub(crate) func_text: String,
+    /// 参数编组方式（与函数签名同序）
+    pub(crate) params: Vec<ParamKind>,
+    /// 字符串字面量本体（宿主传参时保活）
+    pub(crate) literals: Vec<String>,
+    /// 结果静态类型（解包方式）
+    pub(crate) result_base: BaseType,
+}
+
+/// 生成一个表达式的函数文本与元数据（三步：收字段 → 生成体 → 组装）。
+pub(crate) fn codegen_func(name: &str, expr: &THirExpr) -> Result<ExprCode, String> {
+    // 1. 收集字段引用 → 参数（字符串字段占两个槽）
+    let mut fields = vec![];
+    field_ref(expr, &mut fields);
+    let mut field_params: HashMap<u32, FieldParam> = HashMap::new();
+
+    let mut cg = Cg::new();
+    for (fid, ty) in &fields {
+        match base_type(ty) {
+            BaseType::Str => {
+                let p = cg.param("i64", ParamKind::FieldStrPtr(*fid));
+                let l = cg.param("i64", ParamKind::FieldStrLen(*fid));
+                field_params.insert(*fid, FieldParam::Str(p, l));
+            }
+            BaseType::I64 | BaseType::Bool => {
+                let p = cg.param("i128", ParamKind::FieldPacked(*fid));
+                field_params.insert(*fid, FieldParam::Packed(p));
+            }
+            BaseType::F64 => return Err("JIT 尚不支持 f64 字段（诚实边界）".into()),
+        }
+    }
+
+    // 2. 生成表达式体
+    let result = gen_expr(&mut cg, expr, &field_params)?;
+
+    // 3. 组装函数文本
+    let params = cg.params_mlir.join(", ");
+    let body = cg.lines.join("\n");
+    let func_text = format!(
+        "  func.func @{name}({params}) -> i128\n      attributes {{ llvm.emit_c_interface }} {{\n{body}\n    return {result} : i128\n  }}\n"
+    );
+
+    Ok(ExprCode {
+        func_text,
+        params: cg.params_kind,
+        literals: cg.string_literals,
+        result_base: base_type(expr_ty(expr)),
+    })
+}
+
+/// 组装模块文本：`memcmp` 外部声明一份 + N 个函数。
+/// AOT 的多函数模块由此而来；JIT 的单函数模块是 N=1 特例——同一条路径。
+pub(crate) fn module_text(funcs: &[String]) -> String {
+    let mut text =
+        String::from("module {\n  func.func private @memcmp(%a: i64, %b: i64, %n: i64) -> i32\n");
+    for f in funcs {
+        text.push_str(f);
+    }
+    text.push_str("}\n");
+    text
+}
+
+/// 解析 → 验证 → convert-to-llvm，把降级后的模块交给调用方。
+///
+/// Context 的生命周期被闭包边界罩住：ExecutionEngine 创建 / 对象文件 dump
+/// 完成后即可整体释放（ch18 的所有权论证：引擎自持有翻译后的 LLVM IR）。
+pub(crate) fn with_lowered_module<T>(
+    text: &str,
+    f: impl FnOnce(&mut Module) -> Result<T, String>,
+) -> Result<T, String> {
+    let context = create_context();
+    let mut module =
+        Module::parse(&context, text).ok_or_else(|| format!("MLIR 文本解析失败:\n{text}"))?;
+    if !module.as_operation().verify() {
+        return Err(format!("MLIR IR 验证失败:\n{text}"));
+    }
+    let pass_manager = pass::PassManager::new(&context);
+    pass_manager.add_pass(pass::conversion::create_to_llvm());
+    pass_manager
+        .run(&mut module)
+        .map_err(|e| format!("convert-to-llvm 失败: {e:?}"))?;
+    f(&mut module)
+}
+
 // ---------- 对外：编译 + 调用 ----------
 
 impl JitExpr {
     /// 编译一个表达式：THirExpr → MLIR 文本 → IR → LLVM 方言 → 机器码。
     pub fn compile(expr: &THirExpr) -> Result<Self, String> {
-        let result_ty = expr_ty(expr).clone();
-
-        // 1. 收集字段引用 → 参数（字符串字段占两个槽）
-        let mut fields = vec![];
-        field_ref(expr, &mut fields);
-        let mut field_params: HashMap<u32, FieldParam> = HashMap::new();
-
-        let mut cg = Cg::new();
-        for (fid, ty) in &fields {
-            match base_type(ty) {
-                BaseType::Str => {
-                    let p = cg.param("i64", ParamKind::FieldStrPtr(*fid));
-                    let l = cg.param("i64", ParamKind::FieldStrLen(*fid));
-                    field_params.insert(*fid, FieldParam::Str(p, l));
-                }
-                BaseType::I64 | BaseType::Bool => {
-                    let p = cg.param("i128", ParamKind::FieldPacked(*fid));
-                    field_params.insert(*fid, FieldParam::Packed(p));
-                }
-                BaseType::F64 => return Err("JIT 尚不支持 f64 字段（诚实边界）".into()),
-            }
-        }
-
-        // 2. 生成表达式体
-        let result = gen_expr(&mut cg, expr, &field_params)?;
-
-        // 3. 组装模块文本
-        let params = cg.params_mlir.join(", ");
-        let body = cg.lines.join("\n");
-        let text = format!(
-            r#"
-        module {{
-          func.func private @memcmp(%a: i64, %b: i64, %n: i64) -> i32
-          func.func @jit_expr({params}) -> i128
-              attributes {{ llvm.emit_c_interface }} {{
-        {body}
-            return {result} : i128
-          }}
-        }}
-        "#
-        );
-
-        // 4. 解析 → 验证 → convert-to-llvm → JIT
-        let context = create_context();
-        let mut module =
-            Module::parse(&context, &text).ok_or_else(|| format!("MLIR 文本解析失败:\n{text}"))?;
-        if !module.as_operation().verify() {
-            return Err(format!("JIT IR 验证失败:\n{text}"));
-        }
-        let pass_manager = pass::PassManager::new(&context);
-        pass_manager.add_pass(pass::conversion::create_to_llvm());
-        pass_manager
-            .run(&mut module)
-            .map_err(|e| format!("convert-to-llvm 失败: {e:?}"))?;
-        let engine = melior::ExecutionEngine::new(&module, 2, &[], false, false)
-            .map_err(|e| format!("ExecutionEngine 创建失败: {e:?}"))?;
-
+        let code = codegen_func("jit_expr", expr)?;
+        let text = module_text(&[code.func_text]);
+        let engine = with_lowered_module(&text, |module| {
+            melior::ExecutionEngine::new(module, 2, &[], false, false)
+                .map_err(|e| format!("ExecutionEngine 创建失败: {e:?}"))
+        })?;
         Ok(Self {
-            params: cg.params_kind,
-            string_literals: cg.string_literals,
+            params: code.params,
+            string_literals: code.literals,
             engine,
-            result_ty,
+            result_base: code.result_base,
         })
     }
 
     /// 对一行求值：编组参数 → 调用机器码 → 按静态类型解包。
+    ///
+    /// 编组与解组来自 `pebble_runtime::aot`——与 AOT exe 同一份实现
+    /// （单一事实源；ch19 的符号扩展 bug 出在编组，编组不能有两份）。
     pub fn eval_row(&self, row: &Row) -> Result<Value, String> {
-        // 编组缓冲必须在 invoke 期间存活——先收集再调用
-        let mut packed_vals: Vec<i128> = vec![];
-        let mut i64_vals: Vec<i64> = vec![];
-        let mut slots: Vec<*mut ()> = Vec::with_capacity(self.params.len() + 1);
-
-        for kind in &self.params {
-            match kind {
-                ParamKind::FieldPacked(fid) => {
-                    packed_vals.push(pack_value(row.get(fid))?);
-                    let idx = packed_vals.len() - 1;
-                    slots.push(&mut packed_vals[idx] as *mut i128 as *mut ());
-                }
-                ParamKind::FieldStrPtr(fid) => {
-                    i64_vals.push(str_ptr_of(row.get(fid))?);
-                    let idx = i64_vals.len() - 1;
-                    slots.push(&mut i64_vals[idx] as *mut i64 as *mut ());
-                }
-                ParamKind::FieldStrLen(fid) => {
-                    i64_vals.push(str_len_of(row.get(fid))?);
-                    let idx = i64_vals.len() - 1;
-                    slots.push(&mut i64_vals[idx] as *mut i64 as *mut ());
-                }
-                ParamKind::LitStrPtr(i) => {
-                    let s = &self.string_literals[*i];
-                    i64_vals.push(s.as_ptr() as i64);
-                    let idx = i64_vals.len() - 1;
-                    slots.push(&mut i64_vals[idx] as *mut i64 as *mut ());
-                }
-                ParamKind::LitStrLen(i) => {
-                    let s = &self.string_literals[*i];
-                    i64_vals.push(s.len() as i64);
-                    let idx = i64_vals.len() - 1;
-                    slots.push(&mut i64_vals[idx] as *mut i64 as *mut ());
-                }
-            }
-        }
-
-        let mut packed_result: i128 = 0;
-        slots.push(&mut packed_result as *mut i128 as *mut ());
+        let literals: Vec<&str> = self.string_literals.iter().map(|s| s.as_str()).collect();
+        let mut buf = marshal(&self.params, &literals, row)?;
         unsafe {
             self.engine
-                .invoke_packed("jit_expr", &mut slots)
+                .invoke_packed("jit_expr", buf.slots_with_result())
                 .map_err(|e| format!("invoke_packed 失败: {e:?}"))?;
         }
-
-        // 解包：flag → Null；否则按静态类型出值
-        if (packed_result >> 64) != 0 {
-            return Ok(Value::Null);
-        }
-        let low = packed_result as i64;
-        Ok(match base_type(&self.result_ty) {
-            BaseType::Bool => Value::Bool(low & 1 == 1),
-            BaseType::I64 => Value::I64(low),
-            BaseType::F64 => return Err("内部错误：f64 不应出现在 JIT 结果（编译期已拒绝）".into()),
-            BaseType::Str => {
-                return Err("内部错误：字符串结果应由骨架短路处理，不应来自机器码".into());
-            }
-        })
+        unmarshal(buf.take_result(), self.result_base)
     }
 }
 
-// ---------- 宿主编组辅助 ----------
-
-fn pack_value(v: Option<&Value>) -> Result<i128, String> {
-    match v {
-        // 先 as u64 再升宽：直接 i64 as u128 会**符号扩展**，负数高位全 1
-        // 被误编成 null——row-by-row 差分抓的第二个真 bug
-        Some(Value::I64(x)) => Ok((*x as u64 as u128) as i128),
-        Some(Value::Bool(b)) => Ok(i128::from(*b as u8)),
-        Some(Value::Null) | None => Ok(1i128 << 64),
-        other => Err(format!("JIT 编组：字段值类型不符 {other:?}")),
-    }
-}
-
-fn str_ptr_of(v: Option<&Value>) -> Result<i64, String> {
-    match v {
-        Some(Value::Str(s)) => Ok(s.as_ptr() as i64),
-        Some(Value::Null) | None => Ok(0),
-        other => Err(format!("JIT 编组：字符串字段值不符 {other:?}")),
-    }
-}
-
-fn str_len_of(v: Option<&Value>) -> Result<i64, String> {
-    match v {
-        Some(Value::Str(s)) => Ok(s.len() as i64),
-        // null 字符串：len = -1（JIT 侧以此为 null 标志）
-        Some(Value::Null) | None => Ok(-1),
-        other => Err(format!("JIT 编组：字符串字段值不符 {other:?}")),
-    }
-}
+// ---------- 上下文 ----------
 
 fn create_context() -> Context {
     let registry = DialectRegistry::new();

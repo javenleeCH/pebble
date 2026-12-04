@@ -38,6 +38,7 @@
 | [第 17 章](ch17-melior接入.md) | M4 melior 接入：从文本到 IR 对象 + MLIR 预编译发布管道 | `pebble-mlir/src/jit.rs`、`.github/workflows/mlir-release.yml` | 见 git log |
 | [第 18 章](ch18-jit执行与机器码差分.md) | M4 JIT 执行：checked-null 编码进机器码，与解释器全量对拍 | `pebble-mlir/src/jit.rs`（`CheckedAddJit`） | 见 git log |
 | [第 19 章](ch19-jit接入管道.md) | M4 JIT 接进管道：`--backend native-jit`、骨架可插拔、DuckDB≡机器码三方闭环 | `pebble-mlir/src/{jit_expr,exec}.rs`、`tests/jit_pipeline.rs` | 见 git log |
+| [第 20 章](ch20-aot骨架.md) | M4 AOT 骨架：`.o` 落盘 + `pebble-runtime` + rustc 链接出 `pipeline.exe`，三方差分 | `pebble-mlir/src/{aot_compile,jit_expr}.rs`、`crates/pebble-runtime/`、`tests/aot_pipeline.rs` | 见 git log |
 | [附录 A](appendix-ci-发布门禁.md) | CI 与发布门禁：把纪律变成机器 | `.github/workflows/*`、`docs_gate.rs` | 见 git log |
 
 > M0 的实现以单个大提交 `3bccd59` 收口（教训：教程驱动应当「每章一 commit」）。从第 8 章起严格执行：一章一个 commit，读者 checkout 到该章的提交就能复现本章内容。
