@@ -125,13 +125,20 @@ jobs:
           body: |
             ## pebble ${{ env.RELEASE_TAG }}
 
-            可信数据变换 DSL——M0 证据链（build / run / verify / lock）。
+            可信数据变换 DSL。本版冻结 v2 工件形态（codegen 融合 + HAVING + memory_limit 前言）——
+            此后任何工件形态改变必须升版本（design-decisions.md §7.1）。
+
+            - **M0 证据链**：build / run / verify / lock，canonical HIR + 内容寻址
+            - **M2（v0.2 起）**：ed25519 manifest 签名 + 独立 verifier（七项检查）
+            - **M3（v0.2 起）**：静态预算、配额拒绝（SEM-018）、超时与内存上限进 manifest
+            - **M4（进行中）**：`--backend native`（Rust 解释器）、MLIR IR 对象构建（melior）——JIT 尚未发布
 
             ### 校验
             下载后请核对 `SHA256SUMS`：`sha256sum -c SHA256SUMS --ignore-missing`
 
             ### 运行期依赖
-            `pebble run` 需要 DuckDB CLI（1.4+），见包内 `RUNTIME-DEPS.md`。
+            `pebble run` 需要 DuckDB CLI（1.4+），见包内 `RUNTIME-DEPS.md`；
+            `--backend native` 无外部引擎依赖。
           fail_on_unmatched_files: true
           files: |
             dist/release/*

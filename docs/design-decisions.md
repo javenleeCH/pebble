@@ -324,3 +324,14 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 - `BackendArtifact::NativeMlir`：工件哈希对象是 MLIR 文本（MLIR 输入），非机器码（输出非 bit 稳定）。域分隔防止与 SQL 工件碰撞。
 - 尚不能执行（初探产物）：melior + MLIR C 库是 ch15 的前置依赖。`pebble build --backend mlir` 加入时机在 MLIR 编译可用之后。
 - 诚实边界：无向量化循环、无 null 传播 SSA 守卫、字符串函数以 `!pebble.` 前缀占位——全部写进 ch14「尚未做的事」。
+
+### 7.5 v0.2 发布（2026-12-04，tag `v0.2.0`）
+
+**本版冻结 v2 工件形态**（§7.1 的承诺兑现：发布之后再发生形态改变，必须升版本）：
+
+- 工件形态基准：codegen 融合 v2 + HAVING 并层 + `SET memory_limit` 前言（ch10/11/13）。
+- 里程碑快照：M0 证据链 + M2 签名/verifier（ch12）+ M3 资源配额（ch13）+ M4 native 落地与 melior IR 对象（ch14–17）。
+- 原生后端状态（诚实标注）：`--backend native` 为 Rust 解释器（差分验证与 DuckDB 一致）；MLIR 侧只到 IR 对象构建 + verify，**JIT 执行不在本版**。
+- CI（八道门禁 + melior job）：MSRV 1.100.1 locked / fmt / clippy / 全测试 / DuckDB e2e / docs_gate / verifier 攻防 / MLIR+melior 双 OS。
+- MLIR 预编译依赖经 CI 源码构建自动发布（`mlir-deps` Release），无本地上传产物；同版本重跑经产物缓存约 3 分钟。
+- 发布产物：三平台二进制（linux/windows/macOS-aarch64）+ SHA256SUMS，由 `release.yml` 自动出。

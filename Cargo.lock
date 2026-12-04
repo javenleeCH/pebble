@@ -510,11 +510,11 @@ checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "pebble-diagnostic"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "pebble-driver"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "pebble-diagnostic",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "pebble-duckdb"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pebble-diagnostic",
  "pebble-hir",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "pebble-hir"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ed25519-dalek",
  "pebble-diagnostic",
@@ -553,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "pebble-latex"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pebble-diagnostic",
  "pebble-hir",
@@ -561,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "pebble-mlir"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "melior",
  "pebble-diagnostic",
@@ -572,14 +572,14 @@ dependencies = [
 
 [[package]]
 name = "pebble-parser"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pebble-diagnostic",
 ]
 
 [[package]]
 name = "pebble-semantics"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pebble-diagnostic",
  "pebble-hir",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "pebble-verifier"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "pebble-driver",
