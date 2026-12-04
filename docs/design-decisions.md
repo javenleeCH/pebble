@@ -115,6 +115,7 @@ MemoryTable("orders") as o
 - **M2**：证据工件签名（ed25519）与独立 verifier；canonical HIR 反序列化 roundtrip；LaTeX 往返仅在语义覆盖完整后开展。
 - **M3**：宿主 SDK、取消/配额/输出限制、恶意查询测试；Arrow 仅作为必要的宿主交换格式引入。
 - **M4：MLIR 原生执行后端（主路线）**：`HIR → Pebble Physical Plan → native BackendArtifact`（工件哈希对象为 canonical 物理计划文本，非机器码）；先完成表达式 JIT 与受控执行原型，再按真实负载和可信性需求决定是否建设完整原生执行器；届时引入列式内核与 storage。**Cranelift 降为研究对照**（非产品路线），保留 crate 供基准对比。
+- **M4-AOT 路线修订（2026-12-04）**：原生执行器的建设决定启动，**AOT 升为必达形态**——`pebble compile` 产出 `pipeline.exe = 查询专属机器码（.o）+ pebble-runtime 静态库`，与 clang 链接 CRT 同构。JIT 保留为交互模式与差分神谕（对标 CPython/PyPy/Nuitka 三形态并存）。落地顺序：AOT 骨架先行（复用 jit_expr 的纯 arith/func IR 与 packed-i128 ABI，降级为 LLVM IR 后发射 `.o` 落盘）→ 表达式全集 + 批处理入口 ABI → 行级算子进 IR（`scf.for` 列式批循环）→ 聚合状态机进 IR → sort/take 与输出 → `pebble compile` 与证据链收口。审计边界不变：**被审工件仍是 canonical MLIR 文本（bit-stable）；机器码是派生工件**，运行时经 receipt 绑定实际 exe 哈希，二进制内嵌计划哈希自证来源。
 - **M5**：2–3 个设计伙伴共创，以证据链或安全嵌入的单一必杀指标验收。
 
 ---
@@ -288,7 +289,7 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 同批修复（都是「对的程序编译不过」或「语义差集」）：常量表达式里的内置函数调用被误报为 SEM-016；混合类型的常量除零（`1.5 / 0`）未被诊断；`trim` 沿用 DuckDB 默认行为、不去制表符。
 已知语义差集（未修）：`lower` / `upper` 的三处结果与规范的 Unicode 全映射不一致（DuckDB 实现为简单映射）。消除差集需要在 SQL 里为一百余个特殊码点写守卫，或把规范改为简单映射——属于语言设计决定，待定。
 
-下一步（按序，2026-11-28 修订）：~~M2~~（✅ ch12）→ ~~威胁模型与恶意查询测试集~~（✅ ch13）→ 更多语义边界测试（Kleene 反例矩阵、除零/溢出动态用例）→ v0.1.1 剩余项（字符串函数、join/distinct/write/print 硬化、Schema 版本仓库）与 `lower`/`upper` 差集的决定 → ~~M3 宿主 SDK 与资源配额~~（✅ ch13）→ M4 MLIR 原生后端（主路线；Cranelift 研究对照）→ M5 设计伙伴。Polars 第二后端已取消。
+下一步（按序，2026-11-28 修订）：~~M2~~（✅ ch12）→ ~~威胁模型与恶意查询测试集~~（✅ ch13）→ 更多语义边界测试（Kleene 反例矩阵、除零/溢出动态用例）→ v0.1.1 剩余项（字符串函数、join/distinct/write/print 硬化、Schema 版本仓库）与 `lower`/`upper` 差集的决定 → ~~M3 宿主 SDK 与资源配额~~（✅ ch13）→ M4 MLIR 原生后端（主路线；Cranelift 研究对照）→ M5 设计伙伴。Polars 第二后端已取消。M4 增补 AOT 必达目标并重排章节地图（2026-12-04），见 §3.3「M4-AOT 路线修订」。
 
 ### 7.2 M2 执行状态（2026-11-28，教程第 12 章）
 

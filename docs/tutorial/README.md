@@ -44,7 +44,12 @@
 
 ## 后续章节规划（实现一章、写一章）
 
-- 第 20 章：P0 表达式全集 IR 编码（Sub/Mul/Div、f64 finite、cast）+ 向量化批处理——搬空 ch19 诚实边界清单
+- 第 20 章：AOT 骨架——同一份 IR 不走 ExecutionEngine，降级成 `.o` 落盘；`pebble-runtime` 静态库；rustc 直驱链接出 `pipeline.exe`；四方差分（DuckDB ≡ 解释器 ≡ JIT ≡ AOT）跑通 `00_m0_revenue`
+- 第 21 章：P0 表达式全集 IR 编码（Sub/Mul/Div、f64 finite、cast、if）+ 向量化批处理入口 ABI——搬空 ch19 诚实边界清单
+- 第 22 章：行级算子进 IR——scan/filter/extend/select 变 `scf.for` 列式批循环，runtime 退到 CSV 解码与分配器
+- 第 23 章：聚合状态机进 IR——分组哈希与累加搬出宿主
+- 第 24 章：sort/take 与输出格式化；排序内核先走 runtime 调用（诚实标注）
+- 第 25 章：`pebble compile` 命令与证据链收口——compile.json、exe 内嵌计划哈希、`run --backend aot`、receipt 记 `aot`
 
 > 排序说明：codegen 融合（第 10 章）原本排在 `having/cast` 之后，提前是因为它修的是已发布后端的一个真实限制，
 > 而且它会改变全部 canonical SQL——越早做，需要重新审批的东西越少。
@@ -52,6 +57,8 @@
 > 待定的设计决定：`lower` / `upper` 的 Unicode 全映射差集（第 11 章 §11）——改规范还是改实现。
 
 > 路线调整（2026-11-25）：原计划第 8 章「补齐 §8.6」。实现时发现语义阶段的多错误报告依赖一项独立的技术（毒化类型），一堂课讲一个核心想法对新手更好，故单列为第 9 章，其后章节顺延一位。
+
+> 路线调整（2026-12-04）：AOT 升为必达形态（M4-AOT 路线修订，见 design-decisions §3.3）。原「表达式全集」章顺延为第 21 章；AOT 骨架提前，因为它复用 ch19 的纯 arith/func IR 与 packed-i128 ABI，且最早给出「自己的编译器产出 .exe」的端到端证明——骨架先行是本系列传统（ch14 先文本、ch15 才执行）。
 
 ## 阅读环境
 

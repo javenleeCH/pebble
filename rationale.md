@@ -32,7 +32,7 @@
 |---|---|
 | 最高目标 | 可核对证据链与唯一语义 > 可审计 > 受控嵌入 > 性能 |
 | 类型模型 | 静态强类型 + 推导 + `?T` + 可靠但不完备的流敏非空收缩 |
-| 执行方式 | canonical Logical HIR → 多后端 BackendArtifact；DuckDB 首发，MLIR 原生后端列入 M4 主路线（Polars 后端已取消，2026-11-28）|
+| 执行方式 | canonical Logical HIR → 多后端 BackendArtifact；DuckDB 首发，MLIR 原生后端列入 M4 主路线（Polars 后端已取消，2026-11-28）；AOT 为必达形态、JIT 为交互模式（M4-AOT，2026-12-04）|
 | 审计模型 | Schema lock + Execution Manifest + Receipt；指定 DuckDB 与编译器在 TCB 内 |
 | 编程范式 | 纯数据流、受控输入输出能力、无任意 UDF |
 | 错误模型 | 用户表达式定义域失败返回类型化 null；IO/OOM/取消等作为执行状态报告 |
