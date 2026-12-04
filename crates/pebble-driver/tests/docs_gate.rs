@@ -41,6 +41,7 @@ const CHAPTERS: &[&str] = &[
     "ch15-native执行与差分.md",
     "ch16-native后端落地.md",
     "ch17-melior接入.md",
+    "ch18-jit执行与机器码差分.md",
     "appendix-ci-发布门禁.md",
 ];
 
@@ -173,6 +174,7 @@ fn tutorial_referenced_assets_exist() {
         // ch17：melior 接入（IR 对象构建 + MLIR 预编译发布管道）
         "crates/pebble-mlir/src/jit.rs",
         ".github/workflows/mlir-release.yml",
+        // ch18：JIT 执行与机器码差分（文件同 ch17 jit.rs，无新增伴随文件）
         "crates/pebble-driver/tests/differential.rs",
         "crates/pebble-parser/tests/recovery.rs",
         "crates/pebble-driver/tests/diagnostics.rs",

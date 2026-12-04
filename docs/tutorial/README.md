@@ -36,13 +36,14 @@
 | [第 15 章](ch15-native执行与差分.md) | M4 Native 执行与跨后端差分：P0 语义的 Rust 运行时 | `pebble-mlir/src/{eval,exec}.rs`、`tests/differential.rs` | 见 git log |
 | [第 16 章](ch16-native后端落地.md) | M4 Native 后端落地：`--backend native` 与实时差分 | `pebble-driver/src/lib.rs`、`tests/realtime_diff.rs` | 见 git log |
 | [第 17 章](ch17-melior接入.md) | M4 melior 接入：从文本到 IR 对象 + MLIR 预编译发布管道 | `pebble-mlir/src/jit.rs`、`.github/workflows/mlir-release.yml` | 见 git log |
+| [第 18 章](ch18-jit执行与机器码差分.md) | M4 JIT 执行：checked-null 编码进机器码，与解释器全量对拍 | `pebble-mlir/src/jit.rs`（`CheckedAddJit`） | 见 git log |
 | [附录 A](appendix-ci-发布门禁.md) | CI 与发布门禁：把纪律变成机器 | `.github/workflows/*`、`docs_gate.rs` | 见 git log |
 
 > M0 的实现以单个大提交 `3bccd59` 收口（教训：教程驱动应当「每章一 commit」）。从第 8 章起严格执行：一章一个 commit，读者 checkout 到该章的提交就能复现本章内容。
 
 ## 后续章节规划（实现一章、写一章）
 
-- 第 18 章：MLIR → LLVM lowering + JIT 执行——让 ch17 的 IR 对象编译成机器码，与 ch15 解释器差分
+- 第 19 章：P0 语义全量 IR 编码（Sub/Mul/Div、f64 finite、Kleene）+ JIT 接进 execute_plan——完成 M4 语义闭环
 
 > 排序说明：codegen 融合（第 10 章）原本排在 `having/cast` 之后，提前是因为它修的是已发布后端的一个真实限制，
 > 而且它会改变全部 canonical SQL——越早做，需要重新审批的东西越少。

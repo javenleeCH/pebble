@@ -335,3 +335,13 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 - CI（八道门禁 + melior job）：MSRV 1.100.1 locked / fmt / clippy / 全测试 / DuckDB e2e / docs_gate / verifier 攻防 / MLIR+melior 双 OS。
 - MLIR 预编译依赖经 CI 源码构建自动发布（`mlir-deps` Release），无本地上传产物；同版本重跑经产物缓存约 3 分钟。
 - 发布产物：三平台二进制（linux/windows/macOS-aarch64）+ SHA256SUMS，由 `release.yml` 自动出。
+
+### 7.6 M4 JIT 执行（2026-12-04，教程第 18 章）
+
+**MLIR → LLVM → 机器码的执行链路已打通**（pebble-mlir JIT 4 测全绿，含 1033 例机器码↔解释器差分）：
+
+- checked-null 编码进 IR：加法溢出用 xor-符号位惯用法（`xori/andi/cmpi/select`）在数据通路内检测；null 的物理 ABI = i128 打包（高 64 位标志、低 64 位值）——ch14 的 `!pebble.opt<T>` 在可执行层的具体答案。
+- 差分：9 个边界（MAX+1、MIN-1、**MIN+0 必须不溢出**……）+ LCG 确定性 1024 例，JIT 机器码与解释器 `eval_arith` 逐例一致。P0 语义封闭到机器码层。
+- API 形态：`CheckedAddJit` 编译一次、调用多次（1033 例测试从 20.2s 降到 0.17s——JIT 价值的直接体现）；`ExecutionEngine` 自持有翻译后的 LLVM IR，脱离 MLIR Context 存活。
+- 血泪细节（已写进源码注释）：值必须 `extui` 零扩展——`extsi` 符号扩展让负值高位全 1，淹没 null 标志位，MIN+0 被差分当场抓出。
+- 诚实边界：只 hardened 了 `+`；未接进 exec.rs 管道（`execute_plan` 仍走解释器）；i128 打包 ABI 优先单 result 槽可承载而非极致性能。
