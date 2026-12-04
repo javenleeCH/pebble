@@ -147,3 +147,46 @@ fn m0_demo_realtime_differential() {
         }
     }
 }
+
+/// ch19 三方闭环的最后一环：DuckDB ≡ MLIR 机器码（JIT 后端）。
+/// 只在 `--features mlir-jit` 的构建里编译（CI 的 mlir gate 启用它）。
+#[test]
+#[cfg(feature = "mlir-jit")]
+fn m0_demo_duckdb_vs_jit_backend() {
+    set_repo_cwd();
+    let duckdb = match find_duckdb() {
+        Some(d) => d,
+        None => {
+            eprintln!("跳过：未找到 duckdb CLI");
+            return;
+        }
+    };
+
+    let dir = repo().join("target").join("pebble-it-diff").join("m0-jit");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("build");
+
+    let src = repo().join("examples").join("00_m0_revenue.pebble");
+    let locks = repo().join("tests").join("locks");
+    cmd_build(&src, &locks, &out, None, None).expect("build");
+
+    // DuckDB 执行
+    let duck_out = cmd_run(&out, Some(&duckdb), None).expect("DuckDB run");
+    assert!(duck_out.ok, "DuckDB 执行失败");
+
+    // MLIR JIT 执行（同一 build 目录，机器码路径）
+    let jit_out = pebble_driver::cmd_run_native_jit(&out).expect("JIT run");
+    assert!(jit_out.ok, "JIT 执行失败: {:?}", jit_out.output_summary);
+
+    // 逐行比对：DuckDB ≡ 机器码（三方闭环：ch16 已证 DuckDB≡解释器，
+    // ch19 已证解释器≡机器码——本测试直接证两端）
+    let duck_lines = parse_output_lines(&duck_out);
+    let jit_lines = parse_output_lines(&jit_out);
+    eprintln!("DuckDB 输出:\n{}", duck_lines.join("\n"));
+    eprintln!("MLIR JIT 输出:\n{}", jit_lines.join("\n"));
+    assert_eq!(duck_lines.len(), jit_lines.len(), "行数不一致");
+    for (i, (d, j)) in duck_lines.iter().zip(jit_lines.iter()).enumerate() {
+        assert_eq!(d.trim(), j.trim(), "行 {i} 不一致：DuckDB={d} JIT={j}");
+    }
+}

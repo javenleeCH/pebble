@@ -345,3 +345,14 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 - API 形态：`CheckedAddJit` 编译一次、调用多次（1033 例测试从 20.2s 降到 0.17s——JIT 价值的直接体现）；`ExecutionEngine` 自持有翻译后的 LLVM IR，脱离 MLIR Context 存活。
 - 血泪细节（已写进源码注释）：值必须 `extui` 零扩展——`extsi` 符号扩展让负值高位全 1，淹没 null 标志位，MIN+0 被差分当场抓出。
 - 诚实边界：只 hardened 了 `+`；未接进 exec.rs 管道（`execute_plan` 仍走解释器）；i128 打包 ABI 优先单 result 槽可承载而非极致性能。
+
+### 7.7 M4 JIT 接进执行管道（2026-12-04，教程第 19 章）
+
+**`pebble run --backend native-jit` 已落地**（机器码差分 3+1 测全绿，双平台 CI 门禁化）：
+
+- 骨架参数化：`ExprEngine` trait——解释器（ch15）与 MLIR JIT 共用同一 `execute_plan` 骨架；差分形态升级为「同骨架双引擎」。
+- `jit_expr.rs`：THirExpr → MLIR 文本编译器。统一 packed-i128 ABI（ch18）；字符串 = (ptr,len) 参数 + null⟺len<0；字面量由宿主传参不嵌 IR（保持纯 arith/func 方言）；字符串相等 = 外部 `memcmp` + 长度核对（ExecutionEngine 自带进程符号解析）；Kleene And/Or 的 IR 惯用法 = 定义性值吸收 null。
+- 三方闭环：DuckDB ≡ 解释器（ch16）+ 解释器 ≡ 机器码（本章）+ **DuckDB ≡ 机器码端到端**（`realtime_diff` 新测试直证两端）。
+- 表达式级差分抓出第二个真 bug：`i64 as u128` 符号扩展让负数金额被编组成 null——两个整管道差分均未发现（`&&` 定义性 false 恰好吸收了同错），逐行细粒度测试抓到。修复 `as u64 as u128`。结论入教程：管道差分证结果一致，表达式差分证路径一致。
+- receipt：`actual_engine.name = native-jit`——机器码执行进入证据链；非 feature 构建诚实报错。
+- 诚实边界（ch20 逐项搬空）：表达式子集（无 f64/Sub/Mul/Div/cast/if）、聚合状态机在宿主（与主流引擎的 codegen 边界一致）、逐行编组无向量化。

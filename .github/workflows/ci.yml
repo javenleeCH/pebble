@@ -162,4 +162,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: MLIR + melior tests
-        run: cargo test -p pebble-mlir --features mlir-jit
+        run: |
+          cargo test -p pebble-mlir --features mlir-jit
+          # ch19：driver 的 JIT 后端差分（DuckDB vs 机器码）也进门禁
+          cargo test -p pebble-driver --features mlir-jit --test realtime_diff

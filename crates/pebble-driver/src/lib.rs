@@ -374,6 +374,16 @@ fn render_value(v: Option<&pebble_mlir::Value>) -> String {
 /// - 执行者是 Rust 解释器（无外部引擎），engine version = 编译器自身版本
 /// - TOCTOU 数据哈希核对照做（防数据被换）
 pub fn cmd_run_native(build_dir: &Path) -> Result<RunOutcome, String> {
+    run_native_impl(build_dir, false)
+}
+
+/// ch19：MLIR JIT 后端——谓词等真计算编译成机器码（`--features mlir-jit` 构建）。
+/// 非 feature 构建给出明确错误（不静默降级到解释器——诚实拒绝）。
+pub fn cmd_run_native_jit(build_dir: &Path) -> Result<RunOutcome, String> {
+    run_native_impl(build_dir, true)
+}
+
+fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
     let manifest: ExecutionManifest = load_json(&build_dir.join("manifest.json"))?;
     let manifest_hash = format!("sha256:{}", manifest.compute_hash());
 
@@ -448,9 +458,20 @@ pub fn cmd_run_native(build_dir: &Path) -> Result<RunOutcome, String> {
     let csv_text = std::fs::read_to_string(csv_path)
         .map_err(|e| format!("读取数据文件 {} 失败: {}", csv_path, e))?;
 
-    // 6. HIR → PhysicalPlan → 执行
+    // 6. HIR → PhysicalPlan → 执行（引擎按 jit 分派；差分保证两者结果一致）
     let plan = pebble_hir::lower_to_physical(&hir);
-    let result = pebble_mlir::execute_plan(&plan, &csv_text);
+    let result = if jit {
+        #[cfg(feature = "mlir-jit")]
+        let r = pebble_mlir::execute_plan_jit(&plan, &csv_text);
+        #[cfg(not(feature = "mlir-jit"))]
+        let r: Result<pebble_mlir::NativeResult, String> =
+            Err("此 pebble 二进制未启用 mlir-jit feature——重新构建：\
+             cargo build -p pebble-driver --features mlir-jit（需 MLIR C 库）"
+                .into());
+        r
+    } else {
+        pebble_mlir::execute_plan(&plan, &csv_text)
+    };
 
     // 7. 生成 receipt 与输出
     let (status, output_summary) = match result {
@@ -496,7 +517,11 @@ pub fn cmd_run_native(build_dir: &Path) -> Result<RunOutcome, String> {
         // native 路径的输入工件是 canonical HIR，不是 SQL
         submitted_artifact_hash: hir_hash,
         actual_engine: BackendIdentity {
-            name: "native-rust".into(),
+            name: if jit {
+                "native-jit".into()
+            } else {
+                "native-rust".into()
+            },
             version: COMPILER_VERSION.to_string(),
         },
         input_validation: Vec::new(),

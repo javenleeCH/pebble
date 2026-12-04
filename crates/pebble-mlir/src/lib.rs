@@ -19,9 +19,13 @@
 pub mod eval;
 pub mod exec;
 pub mod jit;
+#[cfg(feature = "mlir-jit")]
+pub mod jit_expr;
 
 pub use eval::{EvalError, Row, Value, eval_expr};
-pub use exec::{NativeResult, execute_plan};
+pub use exec::{ExprEngine, InterpreterEngine, NativeResult, execute_plan};
+#[cfg(feature = "mlir-jit")]
+pub use exec::{JitEngine, execute_plan_jit};
 
 use pebble_hir::{
     AggCallH, AggFunc, BinOp, BuiltinFn, Literal, PhysicalOperator, PhysicalPlan, THirExpr, Type,

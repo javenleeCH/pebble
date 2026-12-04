@@ -20,3 +20,8 @@ clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+
+[features]
+# ch19：`pebble run --backend native-jit`——谓词等真计算编译成 MLIR 机器码。
+# 需要 MLIR C 库（Windows: tools/llvm/install；Linux: apt libmlir-dev）
+mlir-jit = ["pebble-mlir/mlir-jit"]

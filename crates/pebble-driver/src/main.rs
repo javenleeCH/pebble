@@ -119,6 +119,8 @@ fn main() {
         } => {
             let result = if backend == "native" {
                 pebble_driver::cmd_run_native(&build_dir)
+            } else if backend == "native-jit" {
+                pebble_driver::cmd_run_native_jit(&build_dir)
             } else {
                 pebble_driver::cmd_run(&build_dir, duckdb.as_deref(), timeout_secs)
             };
