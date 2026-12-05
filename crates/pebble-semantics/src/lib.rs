@@ -588,8 +588,13 @@ impl Lowerer<'_> {
     // ---------- 源 ----------
 
     fn lower_source(&mut self, source: &ast::SourceOp) -> Option<(NodeId, Schema)> {
+        // locator 规范化后再进 HIR：它会进 canonical 字节和哈希，
+        // 不能让 `\` 与 `/` 的书写差异把同一份源码劈成两个 HIR。
         let (identity, lock_span) = match source {
-            ast::SourceOp::Table { path, span, .. } => (format!("table:{}", path), *span),
+            ast::SourceOp::Table { path, span, .. } => (
+                format!("table:{}", pebble_hir::normalize_locator(path)),
+                *span,
+            ),
             ast::SourceOp::MemoryTable { name, span, .. } => (format!("memory:{}", name), *span),
         };
         let lock = match self.catalog.get(&identity) {
@@ -640,7 +645,7 @@ impl Lowerer<'_> {
         let schema = Schema { fields };
         let kind = match source {
             ast::SourceOp::Table { path, .. } => SourceKind::Table {
-                locator: path.clone(),
+                locator: pebble_hir::normalize_locator(path),
                 schema_lock_hash: lock_hash,
             },
             ast::SourceOp::MemoryTable { name, .. } => SourceKind::MemoryTable {

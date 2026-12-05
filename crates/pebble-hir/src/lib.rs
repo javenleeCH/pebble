@@ -5,11 +5,13 @@
 //! Span 仅用于诊断；canonical 序列化剔除 Span、注释与别名拼写。
 
 pub mod canonical;
+pub mod locator;
 pub mod lock;
 pub mod manifest;
 pub mod physical;
 pub mod sign;
 
+pub use locator::normalize_locator;
 pub use lock::{LockField, LockSource, LockType, SchemaLock};
 pub use manifest::{
     BackendArtifact, BackendIdentity, CanonicalConfig, CanonicalTerminalOptions, DatasetIdentity,
