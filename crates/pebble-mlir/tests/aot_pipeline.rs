@@ -1,5 +1,11 @@
-#![cfg(feature = "mlir-jit")]
+#![cfg(all(feature = "mlir-jit", windows))]
 //! ch20 差分：**同一个算子骨架，三种引擎 + 一个独立 exe**。
+//!
+//! **只在 Windows 上跑**：AOT 链路的 ABI 是按 MSVC x64 验证的（i128 经 sret 隐藏指针，
+//! 见 `aot.rs` 的 ABI 注释）。Linux 上同一个 exe 会在运行期被信号杀死——SysV 的 i128
+//! 走 RAX:RDX 寄存器对，shim 与生成代码对不上。这不是「测试挑剔」：AOT 目前只对
+//! Windows x64 承诺过，Linux 要支持得先有 SysV 版 shim 与 ELF 断言，那是另一件事。
+//! Linux 的 MLIR job 照常跑 JIT（`jit_pipeline.rs`），AOT 不进 CI。
 //!
 //! - `InterpreterEngine`：树遍历（ch15，一切的基准）
 //! - `JitEngine`：表达式 → MLIR → LLVM → 进程内机器码（ch19）

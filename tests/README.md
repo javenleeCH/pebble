@@ -156,6 +156,12 @@ locator 会进 canonical 字节，也就是**会进哈希**。不规范化的话
 - 同一份源码的 locator 书写差异（`\` vs `/`、冗余段）不得改变 HIR 哈希、manifest 哈希与生成的 SQL（portability 测试）。
 - 保留语法在 null / 部分函数边界有唯一行为（semantics 单测 + duckdb SQL 守卫）。
 
+## 平台边界（写清楚，不装作通用）
+
+- **AOT（ch20）只承诺 Windows x64**：`aot_pipeline.rs` 与 `jit.rs` 的 COFF 探针都带 `cfg(windows)`。ABI 按 MSVC 验证过（i128 经 sret）；Linux 上同一个 exe 会被信号杀死（SysV 的 i128 走 RAX:RDX），所以 Linux 的 MLIR job 只跑 JIT。要支持 Linux，先得有 SysV 版 shim 与 ELF 断言——那是新工作，不是把 `cfg` 删掉就能过。
+- **端到端与对拍两个平台都跑**：`verify` job 双 OS 矩阵，DuckDB 在跑测试之前装好 + `PEBBLE_REQUIRE_DUCKDB=1`。
+- **路径写法两边都要成立**：locator 规范化保留根前缀（`/`、UNC `//`、盘符），Linux 的绝对路径不会退化成相对路径。
+
 ## fixtures
 
 - `locks/`：全部样例与 demo 的 Schema lock（`pebble lock` 生成）。
