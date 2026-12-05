@@ -36,8 +36,9 @@ jobs:
     steps:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --all-targets --locked
-      # ↓ 下载 DuckDB CLI 后才真正跑端到端（本地无 duckdb 时自动跳过）
+      # ↓ 先装引擎，再跑测试：顺序反了，端到端与对拍会安静跳过
+      - run: curl -sL ... duckdb_cli-linux-amd64.zip && unzip -o -d tools
+      - run: cargo test --workspace --all-targets --locked   # 环境里 PEBBLE_REQUIRE_DUCKDB=1
       - run: cargo test --workspace --test evidence_chain --locked
       - run: cargo test -p pebble-driver --test docs_gate --locked
       # ↓ README 快速上手的四幕命令原样执行
@@ -45,7 +46,7 @@ jobs:
       ...
 ```
 
-两个 job 的分工是刻意的：`msrv` 只做「最低版本能不能构建测试」这一件事（快速失败）；`verify` 承担所有质量维度并跑矩阵。DuckDB 的下载按 OS 分两个 step（Linux 用 `unzip`，Windows 用 pwsh `Expand-Archive`），都落位到 `tools/`——与 `resolve_duckdb`（第 7 章）的查找顺序 PATH → `tools/` 对齐。
+两个 job 的分工是刻意的：`msrv` 只做「最低版本能不能构建测试」这一件事（快速失败）；`verify` 承担所有质量维度并跑矩阵。DuckDB 的下载按 OS 分两个 step（Linux 用 `unzip`，Windows 用 pwsh `Expand-Archive`），都落位到 `tools/`——与 `resolve_duckdb`（第 7 章）的查找顺序 PATH → `tools/` 对齐，且**排在测试之前**：装晚了，端到端和对拍就都在「缺引擎」的分支上安静跳过，绿灯是假的。
 
 ### release.yml 的关键表达式
 
@@ -68,7 +69,7 @@ env:
 | 6 | **教程契约** | `--test docs_gate` | 教程与实现失配（下一节） |
 | 7 | **Verifier 攻防矩阵**（M2/ch12 起） | `--test pebble-verifier` | 签名、roundtrip、TOCTOU 的密码学防线回归——篡改任何证据文件都必须被某项检查抓到 |
 
-第 5 道值得展开：本仓库的端到端测试在没有 duckdb 时会自动跳过——本地绿不等于 CI 绿，反之亦然。所以 CI 显式下载 DuckDB 1.4.1 再跑一遍 `evidence_chain` 与 README 快速上手的四幕命令，**让「快速上手文档」本身成为被测对象**（文档里的命令失效，CI 就红灯）。
+第 5 道值得展开：本仓库的端到端测试在没有 duckdb 时会自动跳过——本地绿不等于 CI 绿，反之亦然。所以 `verify` job 先下载 DuckDB 1.4.1，再跑全量测试；同时把 `PEBBLE_REQUIRE_DUCKDB=1` 写进 job 环境：**缺引擎时探测直接 panic，「跳过」变成「失败」**（`tests/support/mod.rs`）。跳过在本地是便利，在 CI 是掩盖——同一个开关分开了这两种场景。装好引擎后，还要把 README 快速上手的四幕命令原样跑一遍，**让「快速上手文档」本身成为被测对象**（文档里的命令失效，CI 就红灯）。
 
 ## 教程契约门禁：把承诺写成测试
 

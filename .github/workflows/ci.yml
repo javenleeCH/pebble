@@ -37,6 +37,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # 端到端 / 对拍不允许静默降级：探测不到引擎即失败（见 tests/support/mod.rs）
+      PEBBLE_REQUIRE_DUCKDB: "1"
     steps:
       - uses: actions/checkout@v4
       # 与 MSRV 一致的 pin 基线（action 代码钉 SHA，见 msrv job 注释）
@@ -51,9 +54,8 @@ jobs:
         # MSRV 升到 1.100 后 clippy 开始建议 let-chains / is_multiple_of 等新写法。
         # 我们不随版本升级重写既有代码，故显式关闭这两条新 lint（其余照常 -D warnings）。
         run: cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::collapsible_if -A clippy::manual_is_multiple_of
-      - name: Unit + integration tests（缺 duckdb 时端到端自动跳过）
-        run: cargo test --workspace --all-targets --locked
-
+      # DuckDB 必须在跑测试之前装好：端到端与语义对拍都靠它，装晚了它们会安静跳过。
+      # 配合 job 级 PEBBLE_REQUIRE_DUCKDB=1：找不到引擎就是失败，不是跳过。
       - name: Setup DuckDB CLI (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -70,6 +72,9 @@ jobs:
           curl.exe -sL --retry 3 -o "$env:TEMP\duckdb.zip" "https://github.com/duckdb/duckdb/releases/download/v${env:DUCKDB_VERSION}/duckdb_cli-windows-amd64.zip"
           Expand-Archive -Path "$env:TEMP\duckdb.zip" -DestinationPath tools -Force
           tools\duckdb.exe -version
+
+      - name: Unit + integration tests（含端到端与语义对拍）
+        run: cargo test --workspace --all-targets --locked
 
       - name: Evidence-chain e2e on real DuckDB
         run: cargo test --workspace --test evidence_chain --locked -- --nocapture

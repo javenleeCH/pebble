@@ -10,6 +10,8 @@ use pebble_driver::{cmd_build, cmd_run, cmd_verify};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
+mod support;
+
 static CWD: Once = Once::new();
 
 fn repo() -> PathBuf {
@@ -167,28 +169,10 @@ fn run_without_duckdb_writes_failed_receipt() {
     assert!(cmd_verify(&out.join("manifest.json"), &out.join("receipt.json")).is_ok());
 }
 
-fn duckdb_available() -> bool {
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let exe = dir.join(if cfg!(windows) {
-                "duckdb.exe"
-            } else {
-                "duckdb"
-            });
-            if exe.exists() {
-                return true;
-            }
-        }
-    }
-    let tools = repo().join("tools");
-    tools.join("duckdb.exe").exists() || tools.join("duckdb").exists()
-}
-
 #[test]
 fn end_to_end_demo_when_duckdb_present() {
     set_repo_cwd();
-    if !duckdb_available() {
-        eprintln!("跳过端到端：未找到 duckdb CLI");
+    if support::duckdb_or_skip("端到端").is_none() {
         return;
     }
     let out = out_dir("e2e");
@@ -232,8 +216,7 @@ fn end_to_end_demo_when_duckdb_present() {
 #[test]
 fn toctou_data_tamper_fails_run002_when_duckdb_present() {
     set_repo_cwd();
-    if !duckdb_available() {
-        eprintln!("跳过 TOCTOU：未找到 duckdb CLI");
+    if support::duckdb_or_skip("TOCTOU").is_none() {
         return;
     }
     let tmp = repo().join("target").join("pebble-it-toctou");
@@ -310,8 +293,7 @@ fn toctou_data_tamper_fails_run002_when_duckdb_present() {
 #[test]
 fn nonfinite_f64_input_fails_run001_when_duckdb_present() {
     set_repo_cwd();
-    if !duckdb_available() {
-        eprintln!("跳过 RUN-001：未找到 duckdb CLI");
+    if support::duckdb_or_skip("RUN-001").is_none() {
         return;
     }
     let tmp = repo().join("target").join("pebble-it-run001");
@@ -366,8 +348,7 @@ fn nonfinite_f64_input_fails_run001_when_duckdb_present() {
 #[test]
 fn extend_and_join_directly_on_source_run_when_duckdb_present() {
     set_repo_cwd();
-    if !duckdb_available() {
-        eprintln!("跳过首算子回归：未找到 duckdb CLI");
+    if support::duckdb_or_skip("首算子回归").is_none() {
         return;
     }
     let tmp = repo().join("target").join("pebble-it-first-op");
@@ -457,8 +438,7 @@ fn extend_and_join_directly_on_source_run_when_duckdb_present() {
 #[test]
 fn fused_layers_match_a_plain_calculation_when_duckdb_present() {
     set_repo_cwd();
-    if !duckdb_available() {
-        eprintln!("跳过融合回归：未找到 duckdb CLI");
+    if support::duckdb_or_skip("融合回归").is_none() {
         return;
     }
     let tmp = repo().join("target").join("pebble-it-fusion");

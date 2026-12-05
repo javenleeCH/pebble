@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Once;
 
+mod support;
+
 static CWD: Once = Once::new();
 
 fn repo() -> PathBuf {
@@ -29,23 +31,6 @@ fn set_repo_cwd() {
 
 fn locks_dir() -> PathBuf {
     repo().join("tests").join("locks")
-}
-
-fn duckdb_available() -> bool {
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let exe = dir.join(if cfg!(windows) {
-                "duckdb.exe"
-            } else {
-                "duckdb"
-            });
-            if exe.exists() {
-                return true;
-            }
-        }
-    }
-    let tools = repo().join("tools");
-    tools.join("duckdb.exe").exists() || tools.join("duckdb").exists()
 }
 
 /// 最小 CSV 读取：字段可以被双引号包住，字段内的双引号写成两个。
@@ -163,8 +148,7 @@ fn check_cells(context: &str, got: &[String], want: &[Cell]) {
 #[test]
 fn cast_matrix_on_duckdb_matches_the_reference_implementation() {
     set_repo_cwd();
-    if !duckdb_available() {
-        eprintln!("跳过 cast 对拍：未找到 duckdb CLI");
+    if support::duckdb_or_skip("cast 对拍").is_none() {
         return;
     }
     let rows = run_to_csv(
@@ -217,8 +201,7 @@ fn cast_matrix_on_duckdb_matches_the_reference_implementation() {
 #[test]
 fn string_builtins_on_duckdb_match_the_spec_except_known_gaps() {
     set_repo_cwd();
-    if !duckdb_available() {
-        eprintln!("跳过字符串函数对拍：未找到 duckdb CLI");
+    if support::duckdb_or_skip("字符串函数对拍").is_none() {
         return;
     }
     let rows = run_to_csv(
@@ -268,8 +251,7 @@ fn string_builtins_on_duckdb_match_the_spec_except_known_gaps() {
 #[test]
 fn round_and_abs_on_duckdb_match_rust() {
     set_repo_cwd();
-    if !duckdb_available() {
-        eprintln!("跳过 round/abs 对拍：未找到 duckdb CLI");
+    if support::duckdb_or_skip("round/abs 对拍").is_none() {
         return;
     }
     // .5 处的取偶、正负两侧、刚好小于 .5 的最大 f64、绝对值超过 2^53 的 .5（走取偶分支）、整数
@@ -326,8 +308,7 @@ fn round_and_abs_on_duckdb_match_rust() {
 #[test]
 fn having_keeps_the_same_groups_as_a_filter_after_agg() {
     set_repo_cwd();
-    if !duckdb_available() {
-        eprintln!("跳过 having 端到端：未找到 duckdb CLI");
+    if support::duckdb_or_skip("having 端到端").is_none() {
         return;
     }
     let program = |op: &str| {

@@ -10,6 +10,8 @@ use pebble_hir::{ExecutionManifest, LockField, LockSource, LockType, SchemaLock}
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
+mod support;
+
 static CWD: Once = Once::new();
 
 fn repo() -> PathBuf {
@@ -196,9 +198,8 @@ fn memory_limit_is_in_canonical_sql_preamble() {
 #[test]
 fn timeout_kills_engine_writes_run004() {
     // 需要 duckdb；指向真实 duckdb，用极小的 timeout 让它被杀
-    let duckdb = pebble_driver_test_utils::find_duckdb();
+    let duckdb = support::duckdb_or_skip("超时杀引擎");
     let Some(duckdb) = duckdb else {
-        eprintln!("跳过：未找到 duckdb CLI");
         return;
     };
     let dir = sandbox("timeout");
@@ -275,35 +276,4 @@ fn budget_is_deterministic_and_cached() {
             .unwrap();
     assert_eq!(m1.estimated_max_output_rows, Some(20000));
     assert_eq!(m1.estimated_max_output_rows, m2.estimated_max_output_rows);
-}
-
-mod pebble_driver_test_utils {
-    use std::path::PathBuf;
-    pub fn find_duckdb() -> Option<PathBuf> {
-        if let Ok(path_var) = std::env::var("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                let exe = dir.join(if cfg!(windows) {
-                    "duckdb.exe"
-                } else {
-                    "duckdb"
-                });
-                if exe.exists() {
-                    return Some(exe);
-                }
-            }
-        }
-        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .canonicalize()
-            .expect("repo root");
-        let tools = repo.join("tools");
-        if tools.join("duckdb.exe").exists() {
-            return Some(tools.join("duckdb.exe"));
-        }
-        if tools.join("duckdb").exists() {
-            return Some(tools.join("duckdb"));
-        }
-        None
-    }
 }

@@ -1,12 +1,14 @@
 # 测试与验收
 
-> 测试体系：`cargo test` 全绿（149 项）；证据链集成测试在真实 DuckDB 1.4.x 上执行。
+> 测试体系：`cargo test` 全绿（208 项；默认目标下执行 197 项，其余在 `mlir-jit` feature 下）；证据链集成测试在真实 DuckDB 1.4.x 上执行。
+>
+> 缺 DuckDB 时端到端与对拍会跳过，但**跳过是可关的**：设置 `PEBBLE_REQUIRE_DUCKDB=1` 后，探测不到引擎即失败（`tests/support/mod.rs`）。CI 的 `verify` job 就是这样跑的——装好引擎再跑，找不到就红，不存在「安静地跳过」。
 
 ## 单元测试（随 crate）
 
 | crate | 覆盖 |
 |---|---|
-| `pebble-diagnostic` | Span 定位/渲染（含中文注释后行列精确、离谱 Span 不 panic、跨行只标注首行）、错误码稳定性（LEX/PAR/SEM/SCH/RUN）、诊断排序去重、`render_all` 汇总行、行号二分查找（CRLF 与多字节字符）、大量诊断时的显示上限 |
+| `pebble-diagnostic` | Span 定位/渲染（含中文注释后行列精确、离谱 Span 不 panic、跨行只标注首行）、**体积有界**（超长行以出错列开窗、两端各留 `…`、消息与提示截断并注明原长；100 KB 的行产出的报告仍小于 2 KB）、错误码稳定性（LEX/PAR/SEM/SCH/RUN）、诊断排序去重、`render_all` 汇总行、行号二分查找（CRLF 与多字节字符）、大量诊断时的显示上限 |
 | `pebble-parser` | 全部样例可解析；LEX-001（`|`/`^`）、PAR-003~007、PAR-002（终端后接算子）、SEM-016（字面量越界）；`having` 与 `cast` 的文法（第 11 章，5 项：三种目标类型、八种写法都是 PAR-001、没跟括号的 `cast` 仍是字段、坏的 `cast` 只毁掉自己那个算子）；**错误恢复矩阵**（`tests/recovery.rs`，37 项）：多错误一次报告、三道同步点、词法洞不重复报错、残骸模式（恢复不制造诊断）、流水线层多余 token 与 PAR-002 之后继续解析、提示只说站得住的话、嵌套/长度上限不崩溃、词法边角（BOM、全角标点、隐形字符）、病态输入不死循环 |
 | `pebble-hir` | lock 哈希稳定性与篡改检测、manifest/receipt 绑定、工件哈希确定性；`cast` 以标签 `V` 编码且该标签在全部编码中独一无二（第 11 章） |
 | `pebble-semantics` | M0 lowering + 哈希确定性、注释不影响 hash（含中文注释）、语义变更改变 hash、流敏收缩、聚合签名、SEM/SCH 错误矩阵（001/003/004/005/007/008/010/011/012/014/016、SCH-001/002/004）；**多错误报告与毒化**（12 项）：每个用例断言完整的错误列表——独立元素逐个检查、毒化的名字不再报（裸名 / 别名限定 / 覆盖）、坏 select 仍裁剪作用域、缺 lock 时停止；**having 与 cast**（第 11 章，9 项）：参考实现的取值表、checked-null 类型规则、四种之外的转换报 SEM-003 且带提示、常量 cast 只在必然失败时诊断、常量内置调用不再误报、`having` 与 `filter` 哈希相同、位置 / 谓词 / 作用域 / 非空收缩逐项与 `filter` 一致 |
@@ -23,6 +25,7 @@
 4. **environment_failure_is_a_single_pebble_message**：环境问题退出码 1、单行 `[pebble]` 消息。
 5. **thousands_of_errors_render_promptly**：5 000 个错误的文件远低于分钟级完成；最多显示 100 条，汇总行给出真实总数。
 6. **semantic_errors_are_all_reported_without_cascades**：两处拼写错误一次报完；引用了失败名字的算子不重复报错，提示里也不推荐它。
+7. **pathological_lexeme_does_not_flood_the_report**：1 MB 的标识符，报告仍小于 64 KB（回显截断 + 源码行开窗），截断处注明原长——体积由规则决定，不由输入决定。
 
 ## 教程契约门禁（pebble-driver/tests/docs_gate.rs）
 
@@ -54,7 +57,7 @@
 
 ## 语义对拍（pebble-driver/tests/differential.rs）
 
-语言规则的参考实现（语义层里的几十行 Rust）与真实 DuckDB 上执行的 SQL 必须给出相同的结果。缺 duckdb 时跳过。
+语言规则的参考实现（语义层里的几十行 Rust）与真实 DuckDB 上执行的 SQL 必须给出相同的结果。缺 duckdb 时跳过（`PEBBLE_REQUIRE_DUCKDB=1` 时改为失败），CI 的 `verify` job 在装好 DuckDB 之后跑这一组，5 项都带引擎。
 
 1. **cast_matrix_on_duckdb_matches_the_reference_implementation**：`tests/data/casts.csv` 的 25 行边界值 × 7 列，逐格等于 `pebble_semantics::cast`。
 2. **string_builtins_on_duckdb_match_the_spec_except_known_gaps**：`trim` / `length` / `contains` 逐格等于规范；`lower` / `upper` 有三处写明的已知差集（简单映射 vs 全映射），测试钉住现状。
@@ -78,4 +81,4 @@
 - `data/strings.csv`：内置字符串函数的对拍数据（制表符、全角空格、不换行空格、零宽字符、特殊大小写映射）。
 - `fixtures/diagnostics/`：故意写错的源文件，供教程第 8、9 章与诊断集成测试使用（**请勿修复**）。
 - `fixtures/codegen/fusion_demo.pebble`：教程第 10 章的演示文件（四个行级算子并成两层 SELECT）；教程里贴的 `plan.sql` 必须与它生成的逐字一致；同目录的 `having_demo.pebble`、`cast_demo.pebble` 是第 11 章的演示文件。
-- 运行 DuckDB 依赖：PATH 或 `tools/duckdb(.exe)`（测试在缺失时自动跳过端到端部分）。
+- 运行 DuckDB 依赖：PATH 或 `tools/duckdb(.exe)`（缺失时端到端部分默认跳过；`PEBBLE_REQUIRE_DUCKDB=1` 则直接失败——CI 用后者）。

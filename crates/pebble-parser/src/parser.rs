@@ -630,7 +630,7 @@ impl Parser<'_> {
         if !is_terminal && !is_operator {
             self.diags.error(
                 Code::ParUnexpected,
-                format!("未知算子 `{op_name}`"),
+                format!("未知算子 {}", echo(&op_name)),
                 name_span,
             );
             return Element::Broken;
@@ -682,7 +682,7 @@ impl Parser<'_> {
         if kw != "Table" && kw != "MemoryTable" {
             self.diags.error(
                 Code::ParUnexpected,
-                format!("{must}以 Table 或 MemoryTable 开头，遇到 `{kw}`"),
+                format!("{must}以 Table 或 MemoryTable 开头，遇到 {}", echo(&kw)),
                 kw_span,
             );
             self.sync_pipeline();
@@ -946,7 +946,10 @@ impl Parser<'_> {
                 if on_kw != "on" {
                     self.fail_at(
                         Code::ParJoinOnMalformed,
-                        format!("join 的第二个参数必须是固定绑定 `on = expr`，遇到 `{on_kw}`"),
+                        format!(
+                            "join 的第二个参数必须是固定绑定 `on = expr`，遇到 {}",
+                            echo(&on_kw)
+                        ),
                         on_span,
                     );
                     return None;
@@ -1054,7 +1057,10 @@ impl Parser<'_> {
         if !AGG_FNS.contains(&fn_name.as_str()) {
             self.fail_at(
                 Code::ParAggNotAggCall,
-                format!("agg 绑定右侧必须是聚合调用（count/sum/min/max/avg），遇到 `{fn_name}`"),
+                format!(
+                    "agg 绑定右侧必须是聚合调用（count/sum/min/max/avg），遇到 {}",
+                    echo(&fn_name)
+                ),
                 start,
             );
             return None;
@@ -1574,9 +1580,26 @@ fn is_field_ref(expr: &Expr) -> bool {
     matches!(expr, Expr::Field { .. })
 }
 
+/// 诊断里回显用户输入的上限（字符数）。
+///
+/// 回显是为了让人认出「就是这个 token 出的问题」，不是为了复制源码。
+/// 没有上限时，一行 1 MB 的标识符会在报告里被复制三遍（消息、源码行、`^`），
+/// 报告体积由输入决定——这是可被外部输入直接触发的放大面。
+const MAX_ECHO_CHARS: usize = 48;
+
+/// 把一个词法单元渲染成可读的回显（带反引号；超长时截断并注明原长）。
+fn echo(text: &str) -> String {
+    let total = text.chars().count();
+    if total <= MAX_ECHO_CHARS {
+        return format!("`{text}`");
+    }
+    let head: String = text.chars().take(MAX_ECHO_CHARS).collect();
+    format!("`{head}…`（共 {total} 字符）")
+}
+
 fn describe(tok: &Tok) -> String {
     match tok {
-        Tok::Ident(s) => format!("标识符 `{s}`"),
+        Tok::Ident(s) => format!("标识符 {}", echo(s)),
         Tok::Int(v) => format!("整数 `{v}`"),
         Tok::Float(v) => format!("浮点数 `{v:?}`"),
         Tok::Str(_) => "字符串字面量".to_string(),

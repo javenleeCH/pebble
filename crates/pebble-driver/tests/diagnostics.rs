@@ -247,3 +247,26 @@ fn environment_failure_is_a_single_pebble_message() {
     );
     assert!(!out.exists());
 }
+
+/// 报告体积不能由输入长度决定：一行 1 MB 的标识符，回显、源码行、`^` 三处都会抄它。
+/// 这里钉住「结构化裁剪之后」的上限——回显截断、源码行开窗、标注不超窗口。
+#[test]
+fn pathological_lexeme_does_not_flood_the_report() {
+    let src = "a".repeat(1_000_000);
+    let file = scratch_source("flood", &src);
+    let f = build_failure(&file, "diag-flood");
+    assert_eq!(f.code, 2);
+    assert!(
+        f.report.len() < 64 * 1024,
+        "1 MB 的标识符产出了 {} 字节的报告",
+        f.report.len()
+    );
+    assert!(f.report.contains("PAR-001"), "{}", f.report);
+    assert!(
+        f.report.contains("（共 1000000 字符）"),
+        "截断必须注明原长：\n{}",
+        f.report
+    );
+    // 省略号说明源码行被开了窗，而不是原样复制
+    assert!(f.report.contains('…'), "{}", f.report);
+}

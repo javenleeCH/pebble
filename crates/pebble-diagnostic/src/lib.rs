@@ -260,6 +260,16 @@ fn category_of(code: &Code) -> &'static str {
 /// 一次最多显示多少条诊断。没人读得完一万条；超出部分只在汇总行里计数。
 pub const MAX_RENDERED: usize = 100;
 
+/// 单行源码在诊断里最多显示多少字符。超出时以出错列为中心开窗。
+///
+/// 条数有上限不代表体积有上限：一行 1 MB 的标识符，如果原样回显
+/// （消息里一遍、源码行一遍、`^` 再一遍），一份报告就是 3 MB。
+/// 这是可被外部输入直接触发的放大面，所以行、列标注都必须裁剪。
+pub const MAX_LINE_CHARS: usize = 200;
+
+/// 单条诊断消息最多显示多少字符。提示里常回显用户输入（字段名、标识符），同样要裁。
+pub const MAX_MESSAGE_CHARS: usize = 240;
+
 /// 渲染全部诊断，并在末尾附一行汇总：`编译中止：共 N 个错误（LEX 1，PAR 2）`。
 ///
 /// 诊断先按源码位置整理，最多显示 `MAX_RENDERED` 条（汇总行里的 N 始终是真实总数）。
@@ -327,34 +337,47 @@ pub fn render(source: &str, filename: &str, d: &Diagnostic) -> String {
 
 fn render_with(index: &LineIndex, source: &str, filename: &str, d: &Diagnostic) -> String {
     let mut out = String::new();
-    let head = format!("{}[{}]: {}", d.severity, d.code, d.message);
+    let head = format!(
+        "{}[{}]: {}",
+        d.severity,
+        d.code,
+        clip(&d.message, MAX_MESSAGE_CHARS)
+    );
     out.push_str(&head);
     out.push('\n');
     if let Some(span) = d.span {
-        let (line_no, col_no, line_text, carets) = locate(index, source, span);
+        let (line_no, col_no, line_text, marker) = locate(index, source, span);
         out.push_str(&format!("  ┌─ {}:{}:{}\n", filename, line_no, col_no));
         out.push_str("  │\n");
         out.push_str(&format!("{} │ {}\n", line_no, line_text));
-        out.push_str(&format!(
-            "  │ {}{} {}\n",
-            " ".repeat(col_no.saturating_sub(1)),
-            carets,
-            d.code.as_str()
-        ));
+        out.push_str(&format!("  │ {} {}\n", marker, d.code.as_str()));
         out.push_str("  │\n");
     } else {
         out.push_str("  ┌─ (无源码位置)\n");
     }
     if let Some(hint) = &d.hint {
-        out.push_str(&format!("  提示: {}\n", hint));
+        out.push_str(&format!("  提示: {}\n", clip(hint, MAX_MESSAGE_CHARS)));
     }
     out
 }
 
-/// 返回（1-based 行号、列号、该行内容、^ 标注串）。
+/// 超过 `max` 个字符就截断并注明原长；未超长时原样返回（逐字输出保持不变）。
+fn clip(text: &str, max: usize) -> String {
+    let total = text.chars().count();
+    if total <= max {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(max).collect();
+    format!("{head}…（共 {total} 字符）")
+}
+
+/// 返回（1-based 行号、列号、要显示的那段源码、带缩进的 `^` 标注串）。
 ///
 /// 渲染器是诊断的最后一道防线：无论传进来的 Span 多离谱（越界、落在多字节字符中间、
 /// 跨行），这里都只做夹取，**绝不 panic**——报错的代码自己崩溃，用户就什么都看不到了。
+///
+/// 行超过 [`MAX_LINE_CHARS`] 时只显示出错列附近的一段窗口，两端用 `…` 表示被裁掉，
+/// 真实列号仍写在 `┌─` 行里。
 fn locate(index: &LineIndex, source: &str, span: Span) -> (usize, usize, String, String) {
     let start = clamp_to_boundary(source, span.start);
     let line_no = index.line_of(start);
@@ -365,10 +388,44 @@ fn locate(index: &LineIndex, source: &str, span: Span) -> (usize, usize, String,
     // 跨多行的 Span 只标注它在第一行上的那一段，否则 `^` 会冲出一整行
     let line_end = line_start + raw_line.len();
     let end = clamp_to_boundary(source, span.end).min(line_end).max(start);
-    let col_no = source[line_start..start].chars().count() + 1;
+    // 列 = 从行首到出错点的字符数（0 基）；宽度按字符数算，`^` 不会比字宽少
+    let col = source[line_start..start].chars().count();
     let width = source[start..end].chars().count().max(1);
-    let carets = "^".repeat(width);
-    (line_no + 1, col_no, line_text.to_string(), carets)
+    let total = line_text.chars().count();
+
+    if total <= MAX_LINE_CHARS {
+        return (
+            line_no + 1,
+            col + 1,
+            line_text.to_string(),
+            format!("{}{}", " ".repeat(col), "^".repeat(width)),
+        );
+    }
+
+    // 超长行：以出错列为中心开窗；窗口贴边时向内平移，保证始终显示满 MAX_LINE_CHARS 字符
+    let mut from = col.saturating_sub(MAX_LINE_CHARS / 2);
+    if from + MAX_LINE_CHARS > total {
+        from = total - MAX_LINE_CHARS;
+    }
+    let to = from + MAX_LINE_CHARS;
+    let lead_cut = from > 0;
+    let tail_cut = to < total;
+    let mut snippet = String::new();
+    if lead_cut {
+        snippet.push('…');
+    }
+    snippet.extend(line_text.chars().skip(from).take(MAX_LINE_CHARS));
+    if tail_cut {
+        snippet.push('…');
+    }
+    let pad = usize::from(lead_cut) + (col - from);
+    let caret_width = width.min(to.saturating_sub(col)).max(1);
+    (
+        line_no + 1,
+        col + 1,
+        snippet,
+        format!("{}{}", " ".repeat(pad), "^".repeat(caret_width)),
+    )
 }
 
 /// 把偏移夹取到 `[0, len]` 内最近的字符边界上（向左退）。
@@ -505,6 +562,52 @@ mod tests {
         assert_eq!(text.matches('^').count(), 15, "{text}");
     }
 
+    /// 超长行只开出错列附近的窗口：一份报告的体积不能由外部输入决定。
+    #[test]
+    fn huge_line_is_windowed_around_the_error() {
+        let line = "a".repeat(100_000);
+        let src = format!("{line}\n");
+        let at = 50_000;
+        let d = Diagnostic::error(Code::ParUnexpected, "x", Span::new(at, at + 3));
+        let text = render(&src, "huge.pebble", &d);
+        assert!(
+            text.len() < 2_000,
+            "100 KB 的行不该产出 {} 字节的报告",
+            text.len()
+        );
+        assert!(text.contains("huge.pebble:1:50001"), "{text}");
+        assert_eq!(text.matches('^').count(), 3, "标注宽度必须保留：\n{text}");
+        // 两端都被裁掉，各留一个省略号
+        assert_eq!(text.matches('…').count(), 2, "{text}");
+    }
+
+    /// 出错列贴近行尾时窗口向内平移（不越界），且只留左侧省略号。
+    #[test]
+    fn window_near_line_end_shifts_inward() {
+        let src = format!("{}\n", "a".repeat(50_000));
+        let at = 49_999;
+        let d = Diagnostic::error(Code::ParUnexpected, "x", Span::new(at, at + 1));
+        let text = render(&src, "tail.pebble", &d);
+        assert!(text.contains("tail.pebble:1:50000"), "{text}");
+        assert_eq!(text.matches('…').count(), 1, "{text}");
+        assert_eq!(text.matches('^').count(), 1, "{text}");
+    }
+
+    /// 消息与提示里的用户输入同样要截断，并注明原长。
+    #[test]
+    fn message_and_hint_are_clipped() {
+        let long = "字".repeat(10_000);
+        let d = Diagnostic::error(Code::SemUnknownField, long.clone(), Span::new(0, 1))
+            .with_hint(long.clone());
+        let text = render("x\n", "clip.pebble", &d);
+        assert!(
+            text.len() < 2_000,
+            "一万字的标识符不该产出 {} 字节的报告",
+            text.len()
+        );
+        assert_eq!(text.matches("（共 10000 字符）").count(), 2, "{text}");
+    }
+
     #[test]
     fn normalize_sorts_by_position_and_drops_duplicates() {
         let mut bag = DiagBag::new();
@@ -516,7 +619,6 @@ mod tests {
         let codes: Vec<&str> = bag.diags.iter().map(|d| d.code.as_str()).collect();
         assert_eq!(codes, ["LEX-001", "PAR-001", "RUN-003"]);
     }
-
     #[test]
     fn render_all_appends_summary_in_stage_order() {
         let src = "a b c d e\n";

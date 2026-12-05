@@ -239,4 +239,23 @@ Table("scores.parquet") as s
             crate::ast::Op::Take { n: 3, .. }
         ));
     }
+
+    /// 回显用户输入必须有上限：一行 1 MB 的标识符，不能让诊断自己也变成 1 MB（三遍就更糟）。
+    #[test]
+    fn huge_identifier_is_clipped_in_the_report() {
+        let src = format!("{}\n", "a".repeat(100_000));
+        let mut diags = DiagBag::new();
+        assert!(parse(&src, &mut diags).is_err());
+        let text = render(&src, "huge.pebble", &diags.diags[0]);
+        assert!(text.contains("PAR-001"), "{text}");
+        assert!(
+            text.contains("（共 100000 字符）"),
+            "截断后要注明原长：\n{text}"
+        );
+        assert!(
+            text.len() < 2_000,
+            "10 万字符的标识符产出了 {} 字节的报告",
+            text.len()
+        );
+    }
 }
