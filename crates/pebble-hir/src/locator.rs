@@ -17,14 +17,22 @@
 /// 规范化数据定位符。幂等。
 pub fn normalize_locator(raw: &str) -> String {
     let unified = raw.replace('\\', "/");
-    // UNC（`\\server\share`）转成 `//server/share` 后前缀双斜杠要留住
-    let unc = unified.starts_with("//");
-    let body: Vec<&str> = unified
+    // 根前缀必须留住：`/abs/a.csv` 与 `abs/a.csv` 是两条不同的路径，
+    // 在 POSIX 上把前导斜杠丢掉等于把绝对路径变成相对路径（数据集会找不到）。
+    // `//server/share` 的 UNC 前缀同理。
+    let (prefix, rest) = if let Some(r) = unified.strip_prefix("//") {
+        ("//", r)
+    } else if let Some(r) = unified.strip_prefix('/') {
+        ("/", r)
+    } else {
+        ("", unified.as_str())
+    };
+    let body = rest
         .split('/')
         .filter(|seg| !seg.is_empty() && *seg != ".")
-        .collect();
-    let joined = body.join("/");
-    if unc { format!("//{}", joined) } else { joined }
+        .collect::<Vec<_>>()
+        .join("/");
+    format!("{}{}", prefix, body)
 }
 
 #[cfg(test)]
@@ -63,6 +71,17 @@ mod tests {
             "tests/data/orders.csv"
         );
         assert_eq!(normalize_locator("a/b/"), "a/b");
+    }
+
+    #[test]
+    fn rooted_paths_stay_rooted() {
+        // 回归：曾经把前导 `/` 当空段丢掉，Linux 上 `/home/x/a.csv` 变成 `home/x/a.csv`，
+        // build 时算不到内容哈希，run 直接报 RUN-002（数据在 build 时不存在）。
+        assert_eq!(normalize_locator("/home/x/a.csv"), "/home/x/a.csv");
+        assert_eq!(normalize_locator("/home//x/./a.csv"), "/home/x/a.csv");
+        assert_eq!(normalize_locator("/"), "/");
+        assert_eq!(normalize_locator(r"\home\x\a.csv"), "/home/x/a.csv");
+        assert_eq!(normalize_locator("D:/data/a.csv"), "D:/data/a.csv");
     }
 
     #[test]

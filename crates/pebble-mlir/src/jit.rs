@@ -293,6 +293,11 @@ mod tests {
     ///
     /// 探针跑通才动工正式实现（aot.rs + pebble-runtime）——这是「骨架先行」纪律
     /// 在编译器自己身上的应用：先证明发射与链接的最窄路径，再铺全。
+    ///
+    /// **只跑 Windows**：断言写死了 COFF 魔数（0x8664）、`.exe` 名字与 MSVC 的 i128
+    /// 传递约定。Linux 上是 ELF + 无后缀可执行文件，另一套字节与 ABI——不是同一件事，
+    /// 不在这里假装通用；真要在 Linux 上守 AOT，得写一份 ELF 版断言。
+    #[cfg(windows)]
     #[test]
     fn probe_dump_object_and_rustc_link() {
         use melior::{

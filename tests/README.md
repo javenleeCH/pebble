@@ -1,6 +1,6 @@
 # 测试与验收
 
-> 测试体系：`cargo test` 全绿（232 项；默认目标下执行 221 项，其余在 `mlir-jit` feature 下）；证据链集成测试在真实 DuckDB 1.4.x 上执行。
+> 测试体系：`cargo test` 全绿（233 项；默认目标下执行 222 项，其余在 `mlir-jit` feature 下）；证据链集成测试在真实 DuckDB 1.4.x 上执行。
 >
 > 缺 DuckDB 时端到端与对拍会跳过，但**跳过是可关的**：设置 `PEBBLE_REQUIRE_DUCKDB=1` 后，探测不到引擎即失败（`tests/support/mod.rs`）。CI 的 `verify` job 就是这样跑的——装好引擎再跑，找不到就红，不存在「安静地跳过」。
 
@@ -115,7 +115,9 @@
 
 ## 跨平台定位符（pebble-hir/src/locator.rs、pebble-driver/tests/portability.rs）
 
-locator 会进 canonical 字节，也就是**会进哈希**。不规范化的话，`tests\data\orders.csv` 与 `tests/data/orders.csv` 会得到两个 HIR 哈希——Windows 上构建、Linux 上复核就验签失败。规则：`\`→`/`、折叠重复分隔符（UNC 前缀保留）、丢空段与 `.` 段、幂等；**不**解析 `..`（越界留给运行期）、不改大小写。
+locator 会进 canonical 字节，也就是**会进哈希**。不规范化的话，`tests\data\orders.csv` 与 `tests/data/orders.csv` 会得到两个 HIR 哈希——Windows 上构建、Linux 上复核就验签失败。规则：`\`→`/`、折叠重复分隔符、丢空段与 `.` 段、**保留根前缀**（前导 `/`、UNC `//`、盘符）、幂等；**不**解析 `..`（越界留给运行期）、不改大小写。
+
+> 根前缀这条是 CI 抓出来的：第一版把前导 `/` 当空段丢掉，Linux 上 `/home/runner/.../a.csv` 变成 `home/runner/.../a.csv`，build 算不到内容哈希，run 直接报 RUN-002（“数据在 build 时不存在”）而不是预期的超时 RUN-004。本地 Windows 跑不出来——它没有以 `/` 开头的绝对路径。
 
 1. **locator_spelling_does_not_change_the_hir**：正斜杠 / 冗余段 / 反斜杠三种写法 → 同一份 canonical 字节与同一个哈希。
 2. **lock_written_with_backslashes_normalizes_on_load**：手工造一份「旧 Windows lock」（反斜杠 locator、按原样哈希）→ 能读、能校验、主体哈希归一到规范形态。
