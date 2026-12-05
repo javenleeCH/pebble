@@ -1,6 +1,6 @@
 # 测试与验收
 
-> 测试体系：`cargo test` 全绿（213 项；默认目标下执行 202 项，其余在 `mlir-jit` feature 下）；证据链集成测试在真实 DuckDB 1.4.x 上执行。
+> 测试体系：`cargo test` 全绿（232 项；默认目标下执行 221 项，其余在 `mlir-jit` feature 下）；证据链集成测试在真实 DuckDB 1.4.x 上执行。
 >
 > 缺 DuckDB 时端到端与对拍会跳过，但**跳过是可关的**：设置 `PEBBLE_REQUIRE_DUCKDB=1` 后，探测不到引擎即失败（`tests/support/mod.rs`）。CI 的 `verify` job 就是这样跑的——装好引擎再跑，找不到就红，不存在「安静地跳过」。
 
@@ -91,6 +91,56 @@
 4. **having_keeps_the_same_groups_as_a_filter_after_agg**：`having` 的结果等于紧跟 `agg` 的 `filter`，并等于直接从 CSV 数出来的。
 5. **existing_programs_keep_their_hir_hash**：样例 00 的 HIR 哈希写死在这里。给语言加特性不得改变既有程序的哈希。
 
+## 属性测试（pebble-driver/tests/properties.rs）
+
+手写用例证明「我想到的输入是对的」，属性测试证明「我没想到的输入也不炸」。每条性质跑 256 个随机案例（`PROPTEST_CASES` 可调）：
+
+1. **arbitrary_token_soup_never_panics**：从 60 个 token（算子、括号、箭头、零宽字符、换行、制表符、字段名）随机拼 0~60 段，可选带 `Table(...)` 前缀。断言：解析不 panic；单条诊断渲染 ≤16 KiB，整份报告 ≤256 KiB。
+2. **arbitrary_unicode_never_panics**：0~300 个任意 `char`（含代理区以外的全部 Unicode）。
+3. **generated_pipelines_are_deterministic_or_diagnosed**：随机组合 18 种算子模板（含 `.take(0)`、除零 `extend`、`join`、拼错字段）。要么编译成功且两次 canonical 字节相同、源码二次编译哈希相同；要么诊断非空且错误码落在 LEX/PAR/SEM/SCH 四段。
+4. **generated_shapes_reach_the_semantic_layer**（生成器自检）：正向流水线必须真的编译成功，反向字段必须报 SEM-。没有这条，前三条可以靠「全部编译失败」混成绿色。
+
+失败的种子落在 `proptest-regressions/`（已 gitignore，本地复现用；确认是缺陷后再手工固化成回归用例）。
+
+## 验证器攻击矩阵（pebble-verifier/tests/verifier.rs，14 项）
+
+前 8 项是签批与篡改的正向/反向矩阵（happy path、plan.sql、canonical.hir、manifest 主体、数据文件、错公钥、未签名、全样例 roundtrip）。后 6 项是恶意输入——共同契约是**报错但不 panic、不卡死、失败可定位**：
+
+1. **wrong_field_type_is_a_clean_failure_not_a_panic**：`quota_rows` 改成字符串 → 只报一条「manifest 可读」失败，理由是解析失败。
+2. **malformed_signature_hex_is_rejected_without_panicking**：签名改成 `zzzz` / `abc` / 空串 → 一律落在「审批签名」检查上。
+3. **oversized_manifest_field_does_not_hang_or_overflow**：`compiler_version` 塞 5 MB → 10 秒内完成，签名失效。
+4. **receipt_from_another_program_fails_binding**：拿另一个程序的合法回执嫁接 → 只有「回执绑定」失败，签名与工件检查仍通过（证明定位精确）。
+5. **truncated_canonical_hir_is_reported_not_panicked**：canonical.hir 截到 1/3 → 计划一致性失败。
+6. **vanished_data_file_is_reported_as_snapshot_failure**：build 后删掉数据文件 → 数据快照报「无法读取」，不是 panic。
+
+## 跨平台定位符（pebble-hir/src/locator.rs、pebble-driver/tests/portability.rs）
+
+locator 会进 canonical 字节，也就是**会进哈希**。不规范化的话，`tests\data\orders.csv` 与 `tests/data/orders.csv` 会得到两个 HIR 哈希——Windows 上构建、Linux 上复核就验签失败。规则：`\`→`/`、折叠重复分隔符（UNC 前缀保留）、丢空段与 `.` 段、幂等；**不**解析 `..`（越界留给运行期）、不改大小写。
+
+1. **locator_spelling_does_not_change_the_hir**：正斜杠 / 冗余段 / 反斜杠三种写法 → 同一份 canonical 字节与同一个哈希。
+2. **lock_written_with_backslashes_normalizes_on_load**：手工造一份「旧 Windows lock」（反斜杠 locator、按原样哈希）→ 能读、能校验、主体哈希归一到规范形态。
+3. **end_to_end_build_hashes_match_across_locator_spellings**：两种写法各 build 一次，`hir_hash` 与 `plan.sql` 逐字节相同。
+
+`SchemaLock::validate()` 先按规范形态比哈希，不中再按原文比——旧 lock 的完整性不打折，返回的哈希恒为规范形态。
+
+## 覆盖率基线（2026-12，默认 feature，含 DuckDB 端到端）
+
+行 79.94% / 区域 78.08%（`cargo llvm-cov --workspace --all-targets --locked --summary-only --ignore-filename-regex 'tests[\\/]'`）。CI 的 `coverage` job 只设地板 **75%**，不追数字——追数字会诱导写无意义的断言。
+
+真正要读的是没覆盖的地方，按缺口排序：
+
+| 模块 | 行覆盖 | 说明 |
+|---|---|---|
+| `pebble-runtime/src/aot.rs` | 0% | 只在 `mlir-jit` feature 下执行，默认 CI 不测；要覆盖需带 feature 单独跑 |
+| `pebble-driver/src/main.rs` / `pebble-verifier/src/main.rs` | 0% | CLI 入口；行为由 `internal_error.rs` 与四幕冒烟间接覆盖，进程内测不到 |
+| `pebble-mlir/src/lib.rs` | 57.85% | 同上，MLIR job 才带 feature |
+| `pebble-runtime/src/eval.rs` | 53.39% | 宿主内嵌执行路径，测试多走 DuckDB |
+| `pebble-driver/src/lib.rs` | 67.32% | 大文件：错误分支（环境失败、锁异常）居多 |
+| `pebble-hir/src/canonical.rs` | 83.29% | 编码器的少见分支 |
+| 其余 | 85%~100% | `locator.rs` 100% |
+
+本地复现：`rustup component add llvm-tools-preview` + `cargo install cargo-llvm-cov --locked`，然后跑上面那条命令（Windows 上把 `--ignore-filename-regex 'tests[\\/]'` 写成 `"tests[/\\]"`）。
+
 ## 验收规则（docs/design-decisions.md §7）
 
 - 同一计划重复编译哈希一致（测试 2）；
@@ -100,6 +150,8 @@
 - 工件被篡改时 run 不得执行（artifacts 测试 2）；
 - 工件原子发布：目录里不出现半截文件与 `.tmp-*` 残骸（artifacts 测试 1）；
 - 编译器自身 panic 不得以 101 + backtrace 示人，只能是单行消息 + 退出码 70（internal_error 测试）；
+- 病态输入（随机 token 汤、任意 Unicode、5 MB 字段、截断工件）不得 panic、不得让报告体积随输入无界增长（properties + verifier 攻击矩阵）；
+- 同一份源码的 locator 书写差异（`\` vs `/`、冗余段）不得改变 HIR 哈希、manifest 哈希与生成的 SQL（portability 测试）。
 - 保留语法在 null / 部分函数边界有唯一行为（semantics 单测 + duckdb SQL 守卫）。
 
 ## fixtures

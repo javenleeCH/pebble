@@ -111,6 +111,48 @@ jobs:
           $BIN --version
           $BIN --help >/dev/null
 
+  # 覆盖率地板（不追数字，只防「悄悄烂掉」）。
+  # 基线（2026-12，Windows 本地，默认 feature，含 DuckDB 端到端）：行 79.94% / 区域 78.08%。
+  # 门禁取 75%：一台机器与另一台机器的插桩差异不会碰线，但整块功能失去测试覆盖会立刻跌破。
+  # 数字本身只是副产品——没被覆盖的模块清单才是要读的东西（见 tests/README.md）。
+  coverage:
+    name: Coverage floor (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PEBBLE_REQUIRE_DUCKDB: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.1
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - name: Setup DuckDB CLI
+        run: |
+          mkdir -p tools
+          curl -sL --retry 3 -o /tmp/duckdb.zip "https://github.com/duckdb/duckdb/releases/download/v${DUCKDB_VERSION}/duckdb_cli-linux-amd64.zip"
+          unzip -o /tmp/duckdb.zip -d tools
+          tools/duckdb -version
+      - name: Measure and enforce the floor
+        run: |
+          set -euo pipefail
+          cargo llvm-cov --workspace --all-targets --locked --summary-only \
+            --ignore-filename-regex 'tests[\\/]' | tee coverage.txt
+          line=$(grep '^TOTAL' coverage.txt | awk '{print $10}' | tr -d '%')
+          echo "行覆盖率: ${line}%（地板 75%）"
+          awk -v c="$line" 'BEGIN { if (c + 0 < 75) { print "覆盖率跌破地板"; exit 1 } }'
+      - name: Upload summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-summary
+          path: coverage.txt
+          retention-days: 30
+
   # ch17: MLIR + melior 独立 job。
   # Linux: LLVM 23 apt 安装
   # Windows: 从 GitHub Release 下载预编译 MLIR
