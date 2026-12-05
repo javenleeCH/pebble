@@ -1,6 +1,6 @@
 # 测试与验收
 
-> 测试体系：`cargo test` 全绿（208 项；默认目标下执行 197 项，其余在 `mlir-jit` feature 下）；证据链集成测试在真实 DuckDB 1.4.x 上执行。
+> 测试体系：`cargo test` 全绿（213 项；默认目标下执行 202 项，其余在 `mlir-jit` feature 下）；证据链集成测试在真实 DuckDB 1.4.x 上执行。
 >
 > 缺 DuckDB 时端到端与对拍会跳过，但**跳过是可关的**：设置 `PEBBLE_REQUIRE_DUCKDB=1` 后，探测不到引擎即失败（`tests/support/mod.rs`）。CI 的 `verify` job 就是这样跑的——装好引擎再跑，找不到就红，不存在「安静地跳过」。
 
@@ -26,6 +26,32 @@
 5. **thousands_of_errors_render_promptly**：5 000 个错误的文件远低于分钟级完成；最多显示 100 条，汇总行给出真实总数。
 6. **semantic_errors_are_all_reported_without_cascades**：两处拼写错误一次报完；引用了失败名字的算子不重复报错，提示里也不推荐它。
 7. **pathological_lexeme_does_not_flood_the_report**：1 MB 的标识符，报告仍小于 64 KB（回显截断 + 源码行开窗），截断处注明原长——体积由规则决定，不由输入决定。
+
+## 工件与内部错误（pebble-driver/tests/artifacts.rs、internal_error.rs）
+
+**工件目录**：
+
+1. **rebuilding_replaces_artifacts_without_leftovers**：同一目录重复构建 → manifest 逐字节一致（Windows 上这条同时验证「rename 覆盖已存在文件」），且不残留 `.tmp-*` 临时文件。
+2. **run_refuses_plan_sql_that_no_longer_matches_the_manifest**：build 后替换 `plan.sql` → run 在启动引擎之前就失败（RUN-003，消息指出工件不一致），verify 也不得 APPROVED。这道校验代码此前没有测试。
+3. **build_does_not_leave_a_receipt_behind**：build 只描述「审了什么」，不产出 receipt。
+
+**内部错误**：
+
+1. **normal_path_keeps_the_exit_code**：正常路径的退出码原样返回。
+2. **internal_panic_becomes_exit_70**：panic 被 `guard_internal` 兜住 → 退出码 70（不是 101），hook 只打一行 `[pebble] 内部错误: …`，不吐 backtrace。
+
+## CLI 退出码契约
+
+| 码 | 含义 | 谁产生 |
+|---|---|---|
+| 0 | 成功 | 全部子命令；`--help` / `--version` |
+| 1 | 环境问题 / 用法错误 | 源文件读不了、锁目录缺失、参数敲错、未知 lock 类型 |
+| 2 | 编译诊断 | 词法/语法/语义/Schema 错误（`CompileFailure.code`） |
+| 3 | 执行失败 | 引擎报错、超时被杀、OOM、工件或数据被篡改（详见 receipt.json） |
+| 4 | 验证失败 | `pebble verify` 未通过 |
+| 70 | 内部错误 | 编译器自己的 panic（用户该报 issue，不该改流水线） |
+
+用法错误曾经与编译诊断共用 2，脚本无法区分「命令敲错」和「程序有错」；现在分开。
 
 ## 教程契约门禁（pebble-driver/tests/docs_gate.rs）
 
@@ -71,6 +97,9 @@
 - 语义变更后旧审批失效、注释/格式变更不失效（CLI 四幕演示 + 测试 2/3）；
 - 数据被篡改可被发现（测试 6）；
 - 非有限输入在表达式求值前被拒绝（测试 7）；
+- 工件被篡改时 run 不得执行（artifacts 测试 2）；
+- 工件原子发布：目录里不出现半截文件与 `.tmp-*` 残骸（artifacts 测试 1）；
+- 编译器自身 panic 不得以 101 + backtrace 示人，只能是单行消息 + 退出码 70（internal_error 测试）；
 - 保留语法在 null / 部分函数边界有唯一行为（semantics 单测 + duckdb SQL 守卫）。
 
 ## fixtures

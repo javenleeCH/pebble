@@ -19,6 +19,72 @@ use std::process::{Command, Stdio};
 
 pub const COMPILER_VERSION: &str = concat!("pebble ", env!("CARGO_PKG_VERSION"));
 
+/// 内部错误（panic 被兜住）的退出码。
+///
+/// 已有契约：0 成功 / 1 环境 / 2 编译诊断 / 3 执行失败 / 4 验证失败。
+/// 70（sysexits 的 EX_SOFTWARE）留给「编译器自己的 bug」——用户看到这一条就该报 issue，
+/// 而不是去改自己的流水线。
+pub const EXIT_INTERNAL_ERROR: i32 = 70;
+
+/// 安装单行 panic hook：用户不需要 backtrace，需要一句「这是编译器的问题」。
+///
+/// 默认 hook 会把 panic 位置、调用栈（若设置了 `RUST_BACKTRACE`）、线程名一起打到 stderr，
+/// 与「单行 `[pebble]` 消息」的契约相冲突；这里换成一行，再由 [`guard_internal`] 定退出码。
+pub fn install_panic_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            eprintln!("[pebble] 内部错误: {}", panic_line(info));
+        }));
+    });
+}
+
+/// 把一次 panic 渲染成一行：消息 + 位置，换行折成空格（保持「单行」）。
+fn panic_line(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let payload = info.payload();
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "未知 panic".to_string());
+    let message = message.replace(['\n', '\r'], " ");
+    match info.location() {
+        Some(loc) => format!(
+            "{message}（{}:{}，这是编译器缺陷，请附源码与命令反馈）",
+            loc.file(),
+            loc.line()
+        ),
+        None => format!("{message}（这是编译器缺陷，请附源码与命令反馈）"),
+    }
+}
+
+/// 兜住内部 panic：正常返回 `f` 的退出码，panic 时返回 [`EXIT_INTERNAL_ERROR`]。
+///
+/// 与 [`install_panic_hook`] 配套：hook 负责说一句人话，这里负责不让进程以 101 退出。
+pub fn guard_internal<F: FnOnce() -> i32>(f: F) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(EXIT_INTERNAL_ERROR)
+}
+
+/// 原子落盘：先写同目录的临时文件，再 rename 覆盖目标。
+///
+/// 直接 `fs::write` 在 Ctrl-C、CI 超时、断电时会留下半截工件。半截的 `manifest.json`
+/// 比没有更糟——它看起来像一个能读的文件，下游会把「读到一半」当成「内容就是这样」。
+/// 同目录是必须的：跨卷 rename 不是原子的。
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "artifact".to_string());
+    let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 pub struct BuildSummary {
     pub out_dir: PathBuf,
     pub hir_hash: String,
@@ -297,7 +363,7 @@ pub fn cmd_build(
     std::fs::create_dir_all(out_dir)
         .map_err(|e| CompileFailure::env(1, format!("创建输出目录失败: {}", e)))?;
     let write = |name: &str, bytes: &[u8], note: &str| {
-        std::fs::write(out_dir.join(name), bytes)
+        write_atomic(&out_dir.join(name), bytes)
             .map_err(|e| CompileFailure::env(1, format!("写出 {} 失败: {}", note, e)))
     };
     write(
@@ -909,9 +975,9 @@ fn write_receipt(
     summary: Option<String>,
 ) -> Result<RunOutcome, String> {
     let receipt_path = build_dir.join("receipt.json");
-    std::fs::write(
+    write_atomic(
         &receipt_path,
-        serde_json::to_vec_pretty(&receipt).map_err(|e| e.to_string())?,
+        &serde_json::to_vec_pretty(&receipt).map_err(|e| e.to_string())?,
     )
     .map_err(|e| format!("写出 receipt 失败: {}", e))?;
     Ok(RunOutcome {
@@ -994,7 +1060,7 @@ fn resolve_pubkey(arg: &str) -> Result<String, Vec<String>> {
 /// **seed 是私钥**：文件必须保密；泄露即任何人都能签出「合法审批」。
 pub fn cmd_keygen(out: &Path) -> Result<pebble_hir::ApproverKey, String> {
     let key = pebble_hir::ApproverKey::generate();
-    std::fs::write(out, key.to_json()).map_err(|e| format!("写出密钥文件失败: {}", e))?;
+    write_atomic(out, key.to_json().as_bytes()).map_err(|e| format!("写出密钥文件失败: {}", e))?;
     Ok(key)
 }
 
@@ -1014,9 +1080,9 @@ pub fn cmd_sign(manifest_path: &Path, key_path: &Path) -> Result<(String, String
     let mut signed = manifest.clone();
     signed.signature = signature.clone();
     let manifest_hash = format!("sha256:{}", signed.compute_hash());
-    std::fs::write(
+    write_atomic(
         manifest_path,
-        serde_json::to_vec_pretty(&signed).map_err(|e| e.to_string())?,
+        &serde_json::to_vec_pretty(&signed).map_err(|e| e.to_string())?,
     )
     .map_err(|e| format!("写回 manifest 失败: {}", e))?;
     Ok((signature, manifest_hash))
@@ -1104,7 +1170,7 @@ pub fn cmd_lock(args: &[String], out: &Path) -> Result<(), String> {
         });
     }
     let lock = SchemaLock::build_with_max_rows(source, fields, max_rows);
-    std::fs::write(out, lock.to_json()).map_err(|e| format!("写出 lock 失败: {}", e))?;
+    write_atomic(out, lock.to_json().as_bytes()).map_err(|e| format!("写出 lock 失败: {}", e))?;
     Ok(())
 }
 

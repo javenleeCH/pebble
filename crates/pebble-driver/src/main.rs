@@ -81,8 +81,30 @@ enum Cmd {
 }
 
 fn main() {
-    let cli = Cli::parse();
-    let code = match cli.cmd {
+    // 先装 hook 再干活：兜住 panic → 单行消息 + 固定退出码（70），不给用户看 backtrace
+    pebble_driver::install_panic_hook();
+    let code = pebble_driver::guard_internal(dispatch);
+    std::process::exit(code);
+}
+
+fn dispatch() -> i32 {
+    // 用法错误不能借用 2（编译诊断）的码：脚本要能区分「命令敲错了」和「流水线有错」。
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => {
+            let code = if matches!(
+                err.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) {
+                0
+            } else {
+                1
+            };
+            let _ = err.print();
+            return code;
+        }
+    };
+    match cli.cmd {
         Cmd::Build {
             file,
             locks,
@@ -199,6 +221,5 @@ fn main() {
                 1
             }
         },
-    };
-    std::process::exit(code);
+    }
 }
