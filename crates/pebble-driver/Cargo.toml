@@ -25,3 +25,7 @@ sha2 = { workspace = true }
 # ch19：`pebble run --backend native-jit`——谓词等真计算编译成 MLIR 机器码。
 # 需要 MLIR C 库（Windows: tools/llvm/install；Linux: apt libmlir-dev）
 mlir-jit = ["pebble-mlir/mlir-jit"]
+
+[dev-dependencies]
+# 属性测试：随机 token 汤与随机流水线，钉住「任意输入不 panic、诊断永远可渲染」
+proptest = "1"
