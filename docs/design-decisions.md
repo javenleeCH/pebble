@@ -443,3 +443,13 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
   2. 摘要渲染分叉——DuckDB 摘要来自 `duckdb -csv`（带 CSV 转义），native 用 `render_value` 裸拼。修复：native 摘要改用 `csv_out::render_row_duckdb`；`render_value` 删除。
 - **工件版本 v3 → v4**：`read_csv` 参数变了 → 所有程序 canonical SQL 变 → 哈希变。docs_gate 抓到 ch10/ch11 示例过期；`single_operator_pipelines_keep_the_v1_text` 的参照物是 v1 的 scan 文本，注释已说明这是跨版本的方言显式化、与融合无关。
 - 诚实边界：非法 CSV 两端行为不同（native 宽松、DuckDB `strict_mode` 报错）——合法 RFC 4180 一致是验收范围；只支持固定方言（不可配置）；f64 科学计数法摘要仍有字面差异（数值相等）。
+
+### 7.14 表达式全集 IR 编码（2026-12-14，教程第 26 章）
+
+**ch19 诚实边界清单里「表达式」这一层搬空**（语义矩阵 6 用例三方对拍全绿，含机器码）：
+
+- **i64 checked 算术全集**：Sub / Mul / Div / Mod / Negate。溢出判据取自 Rust `checked_*` 语义——Sub 用 `(a^b)&(a^r)<0`；**Mul 用 i128 精确相乘后查值域**（i64×i64 不溢出 i128，比 `mulhi` 的符号处理更不容易错）；Div/Mod 判除零与 `MIN / -1`。**除/模先保护再算**（`arith.divsi` 对 0 与 MIN/-1 是 UB）：除数 select 成 1 → 算 → 结果 select 成 0 → flag 置上。ch23 的矩阵就是这段的验收网。
+- **f64 进 packed ABI**：低 64 位存**位模式**，`arith.bitcast i64 ↔ f64` 往返——不新增参数槽；编组只加 `f.to_bits()` / `f64::from_bits`（JIT 与 AOT 共用一份，两条路径同时受益）。语义逐条对应解释器：除零 → null、非有限 → null（`(r < +inf) && (r > -inf)`，NaN 两者皆 false）、零值规范化（`cmpf oeq` 对 ±0.0 都 true → select 成 +0.0）。
+- **if / cast**：if 是纯表达式，两支都求值后 `arith.select`（条件仅 true 走 then，false 与 null 走 else）；cast 的 i64→f64 用 `arith.sitofp`，f64→i64 用 **`math.roundeven`**（arith 没有这个 op）+ 值域检查（越界 → null，`arith.fptosi` 对越界是 UB，所以先 select 到 0）。
+- **一个顺序陷阱**：f64 分支最初放在 i64 算术分支**之后**——f64 的 Mul/Div/Sub/Add 全被 i64 分支截走，**位模式被当整数相乘**（1.5*10 的位模式相乘溢出 → null）。测试当场抓到（`fmul` 全 NULL、值乱成 `5e-324`）。教训：**两种类型共用同一 ABI 表示时，判别必须最先做**，否则「按表示解释」会静默算错。
+- 仍不在子集里：字符串结果（packed 装不下 ptr+len）、string ↔ 数字的 cast（需运行时解析）、聚合调用（骨架在宿主）。遇到即提前拒绝并给清晰错误（ch24/ch25 的教训）。

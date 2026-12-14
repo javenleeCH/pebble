@@ -11,16 +11,25 @@
 //!
 //! - i64：低 64 位是值；布尔：低位 0/1——**高位只属于标志**（ch18 的血泪：
 //!   值必须零扩展，符号扩展会淹没标志位）
+//! - f64（ch26）：低 64 位是**位模式**，IR 里用 `arith.bitcast i64 ↔ f64` 往返——
+//!   同一 packed ABI，不新增参数槽
 //! - 字符串不走 packed：以 `(ptr: i64, len: i64)` 两个参数传递，**null ⟺ len < 0**
 //! - 字符串字面量不嵌进 IR（那需要 global + addressof）：由宿主作为额外的
-//!   `(ptr, len)` 参数传入——IR 保持纯 arith/func 方言，全程可被 convert-to-llvm 降级
+//!   `(ptr, len)` 参数传入——IR 保持纯 arith/func/math 方言，全程可被 convert-to-llvm 降级
 //! - `memcmp` 用外部 `func.call` 声明——MLIR 的 ExecutionEngine 默认装了
 //!   当前进程的符号搜索器（MSVC UCRT / glibc 的 memcmp 直接可解析）
 //!
-//! 支持的节点（M0 全集 + i64 比较族 + checked add）：
-//! Field(i64/bool/str, 可空)、Literal(Int/Bool/Str)、Eq/Neq/Gt/Ge/Lt/Le、
-//! And/Or（Kleene）、Not、IsNull、Add（checked-null，ch18 惯用法）。
-//! f64 / Sub / Mul / Div / cast / if 是后续章的模板复用点（诚实边界）。
+//! ## 支持的节点（ch26 起：表达式全集）
+//!
+//! Field(i64/f64/bool/str, 可空)、Literal(Int/Float/Bool/Str)、
+//! i64 checked 算术全集（Add/Sub/Mul/Div/Mod，溢出与除零 → null）、
+//! f64 算术与比较（除零与非有限 → null，零值规范化）、
+//! i64 比较族、字符串相等（memcmp）、Kleene And/Or、Not、Negate、IsNull、
+//! if（三态条件）、cast（i64 ↔ f64，取偶取整 + 越界 null）。
+//!
+//! 仍不在子集里：字符串结果（packed 装不下 ptr+len）、string ↔ 数字的 cast
+//! （需要运行时解析）、聚合调用（骨架在宿主）。遇到即**提前拒绝并给清晰错误**，
+//! 不生成非法 IR（ch24/ch25 的教训）。
 
 use crate::aot::{BaseType, ParamKind, marshal, unmarshal};
 use crate::eval::{Row, Value};
@@ -71,6 +80,22 @@ impl Cg {
                 "    %c0 = arith.constant 0 : i64".into(),
                 "    %c1 = arith.constant 1 : i64".into(),
                 "    %c64 = arith.constant 64 : i128".into(),
+                // ch26：i64 算术全集的边界常量
+                "    %cmin = arith.constant -9223372036854775808 : i64".into(),
+                "    %cmax = arith.constant 9223372036854775807 : i64".into(),
+                "    %cneg1 = arith.constant -1 : i64".into(),
+                "    %ci64min = arith.constant -9223372036854775808 : i128".into(),
+                "    %ci64max = arith.constant 9223372036854775807 : i128".into(),
+                // ch26：Mul 的值域判断要取反（in_range 的反面），i1 常量
+                "    %true = arith.constant true".into(),
+                // ch26：f64 运算的常量（零 / 一 / ±inf）
+                "    %fzero = arith.constant 0.0 : f64".into(),
+                "    %fone = arith.constant 1.0 : f64".into(),
+                "    %finf = arith.constant 0x7FF0000000000000 : f64".into(),
+                "    %fninf = arith.constant 0xFFF0000000000000 : f64".into(),
+                // ch26：f64 → i64 cast 的值域边界（i64::MAX 不可精确表示 → 用 2^63）
+                "    %fmax_i64 = arith.constant 0x43E0000000000000 : f64".into(),
+                "    %fmin_i64 = arith.constant 0xC3E0000000000000 : f64".into(),
             ],
             next_ssa: 0,
             next_param: 0,
@@ -232,7 +257,16 @@ fn gen_expr(
                 let len = cg.param("i64", ParamKind::LitStrLen(idx));
                 Ok(format!("{ptr}|{len}"))
             }
-            Literal::Float(_) => Err("JIT 尚不支持 f64 字面量（诚实边界：ch20 模板）".into()),
+            Literal::Float(f) => {
+                // ch26：f64 字面量——常量 → bitcast 成 i64 位模式 → 零扩展进 packed
+                let c = cg.ssa();
+                cg.lines
+                    .push(format!("    {c} = arith.constant {f:?} : f64"));
+                let bits = cg.ssa();
+                cg.lines
+                    .push(format!("    {bits} = arith.bitcast {c} : f64 to i64"));
+                Ok(cg.pack("%c0", &bits))
+            }
             Literal::Null => Err("JIT 尚不支持 null 字面量节点".into()),
         },
 
@@ -252,7 +286,23 @@ fn gen_expr(
                     .push(format!("    {nv} = arith.xori {val}, %c1 : i64"));
                 Ok(cg.pack(&flag, &nv))
             }
-            UnaryOp::Negate => Err("JIT 尚不支持负号（随 Sub 一并模板化）".into()),
+            UnaryOp::Negate => {
+                // ch26：-x = 0 - x；MIN 取负溢出 → null
+                let packed = gen_expr(cg, inner, field_params)?;
+                let (flag, val) = cg.unpack(&packed)?;
+                let r = cg.ssa();
+                cg.lines
+                    .push(format!("    {r} = arith.subi %c0, {val} : i64"));
+                let ovf_c = cg.ssa();
+                cg.lines
+                    .push(format!("    {ovf_c} = arith.cmpi eq, {val}, %cmin : i64"));
+                let ovf = cg.bool_to_i64(&ovf_c);
+                let nv = cg.select_i64(&ovf_c, "%c0", &r);
+                let fo = cg.ssa();
+                cg.lines
+                    .push(format!("    {fo} = arith.ori {flag}, {ovf} : i64"));
+                Ok(cg.pack(&fo, &nv))
+            }
         },
 
         THirExpr::Call { name, args, .. } => match name {
@@ -282,8 +332,104 @@ fn gen_expr(
             other => Err(format!("JIT 尚不支持内置函数 {other:?}")),
         },
 
-        THirExpr::If { .. } => Err("JIT 尚不支持 if 节点（诚实边界）".into()),
-        THirExpr::Cast { .. } => Err("JIT 尚不支持 cast（诚实边界）".into()),
+        THirExpr::If {
+            condition,
+            then,
+            else_,
+            ..
+        } => {
+            // ch26：if 是纯表达式（Pebble 无副作用），两支都求值、select 取一。
+            // 条件仅 `true` 走 then；false 与 null 都走 else（规范 §4.x）。
+            let cp = gen_expr(cg, condition, field_params)?;
+            let (cf, cv) = cg.unpack(&cp)?;
+            // cond_true = (flag == 0) && (val == 1)
+            let not_null_c = cg.ssa();
+            cg.lines
+                .push(format!("    {not_null_c} = arith.cmpi eq, {cf}, %c0 : i64"));
+            let is_true_c = cg.ssa();
+            cg.lines
+                .push(format!("    {is_true_c} = arith.cmpi ne, {cv}, %c0 : i64"));
+            let take_then_c = cg.ssa();
+            cg.lines.push(format!(
+                "    {take_then_c} = arith.andi {not_null_c}, {is_true_c} : i1"
+            ));
+            let tp = gen_expr(cg, then, field_params)?;
+            let ep = gen_expr(cg, else_, field_params)?;
+            if tp.contains('|') || ep.contains('|') {
+                return Err("JIT 引擎不支持字符串结果的 if（packed ABI 装不下 ptr+len）".into());
+            }
+            // packed i128 的 select
+            let r = cg.ssa();
+            cg.lines.push(format!(
+                "    {r} = arith.select {take_then_c}, {tp}, {ep} : i128"
+            ));
+            Ok(r)
+        }
+
+        THirExpr::Cast {
+            expr: inner, ty, ..
+        } => {
+            // ch26：i64 ↔ f64 的 cast（string 相关的 cast 需要运行时解析，不在子集里）
+            let from = base_type(expr_ty(inner));
+            let to = base_type(ty);
+            let src = gen_expr(cg, inner, field_params)?;
+            match (from, to) {
+                (BaseType::I64, BaseType::F64) => {
+                    let (flag, val) = cg.unpack(&src)?;
+                    let f = cg.ssa();
+                    cg.lines
+                        .push(format!("    {f} = arith.sitofp {val} : i64 to f64"));
+                    let bits = cg.ssa();
+                    cg.lines
+                        .push(format!("    {bits} = arith.bitcast {f} : f64 to i64"));
+                    Ok(cg.pack(&flag, &bits))
+                }
+                (BaseType::F64, BaseType::I64) => {
+                    // 语义（规范 §4.x）：取偶取整；越界 → null；null 传播。
+                    let (flag, val) = cg.unpack(&src)?;
+                    let f = cg.ssa();
+                    cg.lines
+                        .push(format!("    {f} = arith.bitcast {val} : i64 to f64"));
+                    // 取偶：roundeven（round half to even）——在 **math** 方言里
+                    // （arith 没有这个 op；math 可被 convert-to-llvm 降级）
+                    let r = cg.ssa();
+                    cg.lines.push(format!("    {r} = math.roundeven {f} : f64"));
+                    // 越界检查：结果必须在 [-2^63, 2^63) 内，且输入必须有限
+                    let lt_inf = cg.ssa();
+                    cg.lines.push(format!(
+                        "    {lt_inf} = arith.cmpf olt, {r}, %fmax_i64 : f64"
+                    ));
+                    let gt_min = cg.ssa();
+                    cg.lines.push(format!(
+                        "    {gt_min} = arith.cmpf oge, {r}, %fmin_i64 : f64"
+                    ));
+                    let in_range_c = cg.ssa();
+                    cg.lines.push(format!(
+                        "    {in_range_c} = arith.andi {lt_inf}, {gt_min} : i1"
+                    ));
+                    let out_c = cg.ssa();
+                    cg.lines
+                        .push(format!("    {out_c} = arith.xori {in_range_c}, %true : i1"));
+                    let out = cg.bool_to_i64(&out_c);
+                    // fptosi 对越界值是 UB——先 select 到 0
+                    let safe = cg.ssa();
+                    cg.lines.push(format!(
+                        "    {safe} = arith.select {in_range_c}, {r}, %fzero : f64"
+                    ));
+                    let i = cg.ssa();
+                    cg.lines
+                        .push(format!("    {i} = arith.fptosi {safe} : f64 to i64"));
+                    let fo = cg.ssa();
+                    cg.lines
+                        .push(format!("    {fo} = arith.ori {flag}, {out} : i64"));
+                    Ok(cg.pack(&fo, &i))
+                }
+                (a, b) if a == b => Ok(src),
+                (a, b) => Err(format!(
+                    "JIT 尚不支持 {a:?} → {b:?} 的 cast（string 相关 cast 需要运行时解析，不在子集里）"
+                )),
+            }
+        }
     }
 }
 
@@ -301,6 +447,19 @@ fn gen_binary(
     field_params: &HashMap<u32, FieldParam>,
 ) -> Result<String, String> {
     use BinOp::*;
+
+    // ---- f64 运算与比较（ch26）——**必须最先判**----
+    // f64 的值以位模式存在 packed 低 64 位；IR 里用 arith.bitcast i64 ↔ f64 往返。
+    // 语义与解释器一致：除/模零 → null；结果非有限 → null；零值规范化（-0.0 → +0.0）。
+    //
+    // 顺序陷阱：i64 算术分支（Sub/Mul/Div/Mod/Add）也在这个函数里，且它们按
+    // packed 低 64 位做**整数**运算——若 f64 先落到那些分支，位模式会被当整数
+    // 相乘（1.5*10 的位模式相乘溢出 → 乱值）。第一版就踩了这个坑。
+    if matches!(base_type(expr_ty(left)), BaseType::F64)
+        || matches!(base_type(expr_ty(right)), BaseType::F64)
+    {
+        return gen_f64_binary(cg, op, left, right, field_params);
+    }
 
     // ---- 字符串相等：memcmp + 长度核对 + 严格 null 传播 ----
     if op == Eq && is_str_typed(left) && is_str_typed(right) {
@@ -453,6 +612,125 @@ fn gen_binary(
         return Ok(cg.pack(&fo, &val));
     }
 
+    // ---- i64 checked 算术全集（ch26）：Sub / Mul / Div / Mod ----
+    // 语义与解释器一致（`checked_*` → null）：溢出与除零都得到 null，不是 trap、不是错值。
+    if matches!(op, Sub | Mul | Div | Mod) {
+        let lp = gen_expr(cg, left, field_params)?;
+        let rp = gen_expr(cg, right, field_params)?;
+        let (fa, va) = cg.unpack(&lp)?;
+        let (fb, vb) = cg.unpack(&rp)?;
+        // 严格 null 传播：任一 null → null（不进运算）
+        let null_flag = cg.ssa();
+        cg.lines
+            .push(format!("    {null_flag} = arith.ori {fa}, {fb} : i64"));
+
+        // 溢出/非法判据（i1 条件）
+        let bad_c = match op {
+            Sub => {
+                // (a - b) 溢出 ⟺ a 与 b 异号 且 结果与 a 异号
+                let r = cg.ssa();
+                cg.lines
+                    .push(format!("    {r} = arith.subi {va}, {vb} : i64"));
+                let xa = cg.ssa();
+                cg.lines
+                    .push(format!("    {xa} = arith.xori {va}, {vb} : i64"));
+                let xb = cg.ssa();
+                cg.lines
+                    .push(format!("    {xb} = arith.xori {r}, {va} : i64"));
+                let bad = cg.ssa();
+                cg.lines
+                    .push(format!("    {bad} = arith.andi {xa}, {xb} : i64"));
+                let c = cg.ssa();
+                cg.lines
+                    .push(format!("    {c} = arith.cmpi slt, {bad}, %c0 : i64"));
+                c
+            }
+            Mul => {
+                // i64 × i64 不会溢出 i128：精确算完再查值域（比 mulhi 的符号处理更不容易错）
+                let a128 = cg.ssa();
+                cg.lines
+                    .push(format!("    {a128} = arith.extsi {va} : i64 to i128"));
+                let b128 = cg.ssa();
+                cg.lines
+                    .push(format!("    {b128} = arith.extsi {vb} : i64 to i128"));
+                let r128 = cg.ssa();
+                cg.lines
+                    .push(format!("    {r128} = arith.muli {a128}, {b128} : i128"));
+                let lo_c = cg.ssa();
+                cg.lines.push(format!(
+                    "    {lo_c} = arith.cmpi sge, {r128}, %ci64min : i128"
+                ));
+                let hi_c = cg.ssa();
+                cg.lines.push(format!(
+                    "    {hi_c} = arith.cmpi sle, {r128}, %ci64max : i128"
+                ));
+                let in_range = cg.ssa();
+                cg.lines
+                    .push(format!("    {in_range} = arith.andi {lo_c}, {hi_c} : i1"));
+                let c = cg.ssa();
+                cg.lines
+                    .push(format!("    {c} = arith.xori {in_range}, %true : i1"));
+                c
+            }
+            Div | Mod => {
+                // 除零；以及 MIN / -1（i64 唯一溢出点）
+                let z_c = cg.ssa();
+                cg.lines
+                    .push(format!("    {z_c} = arith.cmpi eq, {vb}, %c0 : i64"));
+                let min_c = cg.ssa();
+                cg.lines
+                    .push(format!("    {min_c} = arith.cmpi eq, {va}, %cmin : i64"));
+                let n1_c = cg.ssa();
+                cg.lines
+                    .push(format!("    {n1_c} = arith.cmpi eq, {vb}, %cneg1 : i64"));
+                let ovf_c = cg.ssa();
+                cg.lines
+                    .push(format!("    {ovf_c} = arith.andi {min_c}, {n1_c} : i1"));
+                let c = cg.ssa();
+                cg.lines
+                    .push(format!("    {c} = arith.ori {z_c}, {ovf_c} : i1"));
+                c
+            }
+            _ => unreachable!(),
+        };
+
+        // 除/模在非法时**不能真算**（arith.divsi 对 0 与 MIN/-1 是 UB/trap）——
+        // 先把除数换成 1，再 select 掉结果。
+        let (val, bad_i64) = if matches!(op, Div | Mod) {
+            let safe_vb = cg.select_i64(&bad_c, "%c1", &vb);
+            let r = cg.ssa();
+            let op_name = if op == Div { "divsi" } else { "remsi" };
+            cg.lines
+                .push(format!("    {r} = arith.{op_name} {va}, {safe_vb} : i64"));
+            let v = cg.select_i64(&bad_c, "%c0", &r);
+            let b = cg.bool_to_i64(&bad_c);
+            (v, b)
+        } else {
+            let r = cg.ssa();
+            match op {
+                Sub => cg
+                    .lines
+                    .push(format!("    {r} = arith.subi {va}, {vb} : i64")),
+                Mul => {
+                    // 低 64 位就是结果（溢出时会被 select 掉）
+                    cg.lines
+                        .push(format!("    {r} = arith.muli {va}, {vb} : i64"));
+                }
+                _ => unreachable!(),
+            }
+            let v = cg.select_i64(&bad_c, "%c0", &r);
+            let b = cg.bool_to_i64(&bad_c);
+            (v, b)
+        };
+
+        // flag = null_flag | bad
+        let flag = cg.ssa();
+        cg.lines.push(format!(
+            "    {flag} = arith.ori {null_flag}, {bad_i64} : i64"
+        ));
+        return Ok(cg.pack(&flag, &val));
+    }
+
     // ---- i64 比较（Eq/Neq/Gt/Gte/Lt/Lte）：严格 null 传播 ----
     let pred = match op {
         Eq => "eq",
@@ -479,6 +757,143 @@ fn gen_binary(
     cg.lines
         .push(format!("    {flag} = arith.ori {fa}, {fb} : i64"));
     Ok(cg.pack(&flag, &val))
+}
+
+// ---------- f64 二元运算（ch26）----------
+
+/// f64 的一对操作数 SSA（已 bitcast 成 f64）。
+fn gen_f64_binary(
+    cg: &mut Cg,
+    op: BinOp,
+    left: &THirExpr,
+    right: &THirExpr,
+    field_params: &HashMap<u32, FieldParam>,
+) -> Result<String, String> {
+    use BinOp::*;
+    let lp = gen_expr(cg, left, field_params)?;
+    let rp = gen_expr(cg, right, field_params)?;
+    let (fa, va) = cg.unpack(&lp)?;
+    let (fb, vb) = cg.unpack(&rp)?;
+    // i64 → f64 提升（混合类型）：与解释器的 `as f64` 一致
+    let to_f64 = |cg: &mut Cg, expr: &THirExpr, v: &str| -> String {
+        if matches!(base_type(expr_ty(expr)), BaseType::F64) {
+            let f = cg.ssa();
+            cg.lines
+                .push(format!("    {f} = arith.bitcast {v} : i64 to f64"));
+            f
+        } else {
+            let f = cg.ssa();
+            cg.lines
+                .push(format!("    {f} = arith.sitofp {v} : i64 to f64"));
+            f
+        }
+    };
+    let a = to_f64(cg, left, &va);
+    let b = to_f64(cg, right, &vb);
+
+    // 严格 null 传播
+    let null_flag = cg.ssa();
+    cg.lines
+        .push(format!("    {null_flag} = arith.ori {fa}, {fb} : i64"));
+
+    // ---- 比较：arith.cmpf（ordered：任一 NaN → false；Pebble 输入已排除 NaN）----
+    let pred = match op {
+        Eq => "oeq",
+        Neq => "une",
+        Gt => "ogt",
+        Gte => "oge",
+        Lt => "olt",
+        Lte => "ole",
+        _ => {
+            // ---- 算术 ----
+            let (r, zero_div_c) = match op {
+                Add | Sub | Mul => {
+                    let name = match op {
+                        Add => "addf",
+                        Sub => "subf",
+                        _ => "mulf",
+                    };
+                    let r = cg.ssa();
+                    cg.lines
+                        .push(format!("    {r} = arith.{name} {a}, {b} : f64"));
+                    (r, None)
+                }
+                Div | Mod => {
+                    // 除/模零 → null（解释器显式检查；IEEE 的 inf/NaN 也会被下面的
+                    // 非有限检查抓到，但显式判零更直白）
+                    let z_c = cg.ssa();
+                    cg.lines
+                        .push(format!("    {z_c} = arith.cmpf oeq, {b}, %fzero : f64"));
+                    // 除数换成 1，避免非法运算产生未定义行为
+                    let safe_b = cg.ssa();
+                    cg.lines.push(format!(
+                        "    {safe_b} = arith.select {z_c}, %fone, {b} : f64"
+                    ));
+                    let name = if op == Div { "divf" } else { "remf" };
+                    let r = cg.ssa();
+                    cg.lines
+                        .push(format!("    {r} = arith.{name} {a}, {safe_b} : f64"));
+                    (r, Some(z_c))
+                }
+                _ => return Err(format!("JIT 尚不支持 f64 的 {op:?}")),
+            };
+
+            // 非有限检查：有限 ⟺ (r < +inf) && (r > -inf)；NaN 两者皆 false
+            let lt_inf = cg.ssa();
+            cg.lines
+                .push(format!("    {lt_inf} = arith.cmpf olt, {r}, %finf : f64"));
+            let gt_ninf = cg.ssa();
+            cg.lines
+                .push(format!("    {gt_ninf} = arith.cmpf ogt, {r}, %fninf : f64"));
+            let finite_c = cg.ssa();
+            cg.lines.push(format!(
+                "    {finite_c} = arith.andi {lt_inf}, {gt_ninf} : i1"
+            ));
+            let nonfinite_c = cg.ssa();
+            cg.lines.push(format!(
+                "    {nonfinite_c} = arith.xori {finite_c}, %true : i1"
+            ));
+
+            // 零值规范化：-0.0 → +0.0（`cmpf oeq` 对两者为 true）
+            let is_zero_c = cg.ssa();
+            cg.lines.push(format!(
+                "    {is_zero_c} = arith.cmpf oeq, {r}, %fzero : f64"
+            ));
+            let norm = cg.ssa();
+            cg.lines.push(format!(
+                "    {norm} = arith.select {is_zero_c}, %fzero, {r} : f64"
+            ));
+
+            // flag = null | nonfinite | zero_div
+            let nonfinite = cg.bool_to_i64(&nonfinite_c);
+            let mut flag = cg.ssa();
+            cg.lines.push(format!(
+                "    {flag} = arith.ori {null_flag}, {nonfinite} : i64"
+            ));
+            if let Some(z_c) = zero_div_c {
+                let zd = cg.bool_to_i64(&z_c);
+                let f2 = cg.ssa();
+                cg.lines
+                    .push(format!("    {f2} = arith.ori {flag}, {zd} : i64"));
+                flag = f2;
+            }
+            // 非法时值取 0（flag 已经把它标成 null）
+            let val_f = cg.ssa();
+            cg.lines.push(format!(
+                "    {val_f} = arith.select {nonfinite_c}, %fzero, {norm} : f64"
+            ));
+            let val_i = cg.ssa();
+            cg.lines
+                .push(format!("    {val_i} = arith.bitcast {val_f} : f64 to i64"));
+            return Ok(cg.pack(&flag, &val_i));
+        }
+    };
+
+    let cond = cg.ssa();
+    cg.lines
+        .push(format!("    {cond} = arith.cmpf {pred}, {a}, {b} : f64"));
+    let val = cg.bool_to_i64(&cond);
+    Ok(cg.pack(&null_flag, &val))
 }
 
 // ---------- 类型辅助 ----------
@@ -546,7 +961,11 @@ pub(crate) fn codegen_func(name: &str, expr: &THirExpr) -> Result<ExprCode, Stri
                 let p = cg.param("i128", ParamKind::FieldPacked(*fid));
                 field_params.insert(*fid, FieldParam::Packed(p));
             }
-            BaseType::F64 => return Err("JIT 尚不支持 f64 字段（诚实边界）".into()),
+            // ch26：f64 走同一 packed ABI——低 64 位是位模式
+            BaseType::F64 => {
+                let p = cg.param("i128", ParamKind::FieldPacked(*fid));
+                field_params.insert(*fid, FieldParam::Packed(p));
+            }
         }
     }
 
@@ -568,10 +987,8 @@ pub(crate) fn codegen_func(name: &str, expr: &THirExpr) -> Result<ExprCode, Stri
         BaseType::Str => {
             return Err("JIT 引擎不支持字符串结果（ch19 边界）".into());
         }
-        BaseType::F64 => {
-            return Err("JIT 引擎不支持 f64 结果（ch19 边界）".into());
-        }
-        BaseType::I64 | BaseType::Bool => {}
+        // ch26：f64 结果已支持（位模式走 packed ABI）
+        BaseType::F64 | BaseType::I64 | BaseType::Bool => {}
     }
 
     // 3. 组装函数文本

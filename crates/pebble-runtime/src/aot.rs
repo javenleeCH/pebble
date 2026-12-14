@@ -68,6 +68,9 @@ fn pack_value(v: Option<&Value>) -> Result<i128, String> {
         // 被误编成 null——row-by-row 差分抓的第二个真 bug（ch19）
         Some(Value::I64(x)) => Ok((*x as u64 as u128) as i128),
         Some(Value::Bool(b)) => Ok(i128::from(*b as u8)),
+        // ch26：f64 走同一 packed ABI——低 64 位存**位模式**（bitcast），
+        // IR 侧用 `arith.bitcast i64 ↔ f64` 往返。高位仍只属于 null 标志。
+        Some(Value::F64(f)) => Ok(f.to_bits() as i128),
         Some(Value::Null) | None => Ok(1i128 << 64),
         other => Err(format!("编组：字段值类型不符 {other:?}")),
     }
@@ -185,7 +188,8 @@ pub fn unmarshal(packed: i128, result: BaseType) -> Result<Value, String> {
     Ok(match result {
         BaseType::Bool => Value::Bool(low & 1 == 1),
         BaseType::I64 => Value::I64(low),
-        BaseType::F64 => return Err("内部错误：f64 不在 AOT 表达式子集（编译期已拒绝）".into()),
+        // ch26：f64 的位模式在低 64 位（与编组对称）
+        BaseType::F64 => Value::F64(f64::from_bits(low as u64)),
         BaseType::Str => return Err("内部错误：字符串结果应由骨架短路处理，不应来自机器码".into()),
     })
 }

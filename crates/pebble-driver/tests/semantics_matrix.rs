@@ -272,32 +272,30 @@ fn kleene_matrix_three_way_with_jit() {
     );
 }
 
-/// checked-null 算术全集 + f64 有限性——DuckDB ≡ 解释器。
+/// checked-null 算术全集——三方对拍。
 ///
-/// **不含 JIT**：Sub/Mul/Div/Mod 与 f64 运算不在 JIT 引擎的表达式子集里
-/// （ch19 诚实边界，遇到即显式报错）。机器码侧的算术覆盖留给「表达式全集 IR 编码」章。
+/// ch26：Sub/Mul/Div/Mod 已进 JIT（checked-null：溢出与除零 → null），
+/// 所以本用例**含机器码**。f64 仍在子集之外，由下面的兄弟用例覆盖。
 #[test]
-fn checked_null_arithmetic_duckdb_vs_interpreter() {
+fn checked_null_arithmetic_three_way() {
     let program = r#"Table("{CSV}") as t
   .extend({
     div_ = t.i1 / t.i2,
     mod_ = t.i1 % t.i2,
     mul_ = t.i1 * t.i2,
     sub_ = t.i1 - t.i2,
-    fmul = t.f1 * 10.0,
-    fdiv = t.f1 / t.f2,
   })
-  .select(t.id, div_, mod_, mul_, sub_, fmul, fdiv)
+  .select(t.id, div_, mod_, mul_, sub_)
   .sort(t.id)
   .collect()
 "#;
 
-    let (duck, _, _) = three_way_opt("arith", MATRIX_CSV, matrix_fields(), program, false);
+    let (duck, _, _) = three_way_opt("arith", MATRIX_CSV, matrix_fields(), program, true);
     if duck.is_empty() {
         return;
     }
 
-    // 列顺序：id, div_, mod_, mul_, sub_, fmul, fdiv
+    // 列顺序：id, div_, mod_, mul_, sub_
     let cell = |row: usize| duck[row].clone();
     // 行 2（i1=10, i2=0）：除零与取模都是 null，不是错误
     assert_eq!(
@@ -319,13 +317,108 @@ fn checked_null_arithmetic_duckdb_vs_interpreter() {
     assert_eq!(row5[1], "NULL", "MIN/-1 溢出必须是 null：{}", cell(4));
     assert_eq!(row5[2], "NULL", "MIN%-1 溢出必须是 null：{}", cell(4));
     assert_eq!(row5[3], "NULL", "MIN*-1 溢出必须是 null：{}", cell(4));
-    // f64 非有限：1e308 * 10 = inf → null；2.5 / 0.0 → null
-    assert_eq!(row5[5], "NULL", "1e308*10 非有限必须是 null：{}", cell(4));
+}
+
+/// f64 算术——三方对拍（ch26：f64 已进 JIT——位模式走 packed ABI，
+/// 非有限与除零 → null，零值规范化）。
+#[test]
+fn f64_arithmetic_three_way() {
+    let program = r#"Table("{CSV}") as t
+  .extend({
+    fmul = t.f1 * 10.0,
+    fdiv = t.f1 / t.f2,
+    fadd = t.f1 + t.f2,
+    fsub = t.f1 - t.f2,
+    fgt = t.f1 > t.f2,
+  })
+  .select(t.id, fmul, fdiv, fadd, fsub, fgt)
+  .sort(t.id)
+  .collect()
+"#;
+
+    let (duck, _, _) = three_way_opt("f64", MATRIX_CSV, matrix_fields(), program, true);
+    if duck.is_empty() {
+        return;
+    }
+    // 列顺序：id, fmul, fdiv, fadd, fsub, fgt
+    let cell = |row: usize| duck[row].clone();
+    // 行 5：1e308 * 10 = inf → null
     assert_eq!(
-        cell(1).split(',').nth(6),
+        cell(4).split(',').nth(1),
+        Some("NULL"),
+        "1e308*10 非有限必须是 null：{}",
+        cell(4)
+    );
+    // 行 2：2.5 / 0.0 → null
+    assert_eq!(
+        cell(1).split(',').nth(2),
         Some("NULL"),
         "f64 除零必须是 null：{}",
         cell(1)
+    );
+    // 行 4：-0.0 读入已规范化（ch23），运算结果同样零规范化
+    assert_eq!(
+        cell(3).split(',').nth(3),
+        Some("2.0"),
+        "-0.0 + 2.0 = 2.0：{}",
+        cell(3)
+    );
+}
+
+/// if 表达式 + cast + Negate——三方对拍（ch26：三者都进了 JIT）。
+///
+/// 覆盖：if 的三态条件（true → then；false 与 null → else）、i64↔f64 cast
+/// （取偶取整 + 越界 null）、Negate 的 MIN 溢出。
+#[test]
+fn if_cast_negate_three_way() {
+    let program = r#"Table("{CSV}") as t
+  .extend({
+    branch = if t.b1 { 100 } else { 200 },
+    neg = -t.i1,
+    to_f = cast(t.i1 as f64),
+    to_i = cast(t.f1 as i64),
+  })
+  .select(t.id, branch, neg, to_f, to_i)
+  .sort(t.id)
+  .collect()
+"#;
+
+    let (duck, _, _) = three_way_opt("if-cast", MATRIX_CSV, matrix_fields(), program, true);
+    if duck.is_empty() {
+        return;
+    }
+    // 列顺序：id, branch, neg, to_f, to_i
+    let cell = |row: usize| duck[row].clone();
+    // if：仅 true 走 then；false 与 null 都走 else。
+    // 数据：行 1/2/3 的 b1=true；行 4/5/6 的 b1=false；行 7/8/9 的 b1=null
+    assert!(cell(0).starts_with("1,100,"), "b1=true → 100：{}", cell(0));
+    assert!(cell(3).starts_with("4,200,"), "b1=false → 200：{}", cell(3));
+    assert!(cell(6).starts_with("7,200,"), "b1=null → 200：{}", cell(6));
+    // Negate：MIN 取负溢出 → null
+    assert_eq!(
+        cell(4).split(',').nth(2),
+        Some("NULL"),
+        "-MIN 溢出必须是 null：{}",
+        cell(4)
+    );
+    // cast i64 → f64：MAX 不能精确表示（2^63），但仍有限
+    assert!(
+        !cell(3).split(',').nth(3).unwrap_or("NULL").eq("NULL"),
+        "MAX → f64 有限：{}",
+        cell(3)
+    );
+    // cast f64 → i64：1.5 取偶 → 2；-0.0 → 0
+    assert_eq!(
+        cell(0).split(',').nth(4),
+        Some("2"),
+        "1.5 取偶取整 = 2：{}",
+        cell(0)
+    );
+    assert_eq!(
+        cell(3).split(',').nth(4),
+        Some("0"),
+        "-0.0 → 0：{}",
+        cell(3)
     );
 }
 

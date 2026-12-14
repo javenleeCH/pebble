@@ -44,13 +44,13 @@
 | [第 23 章](ch23-语义边界矩阵与distinct硬化.md) | 语义边界矩阵 + distinct 硬化：Kleene 9 格、checked-null 动态用例、守卫漏洞与工件版本 v3 | `pebble-driver/tests/semantics_matrix.rs`、`pebble-duckdb/src/lib.rs`（`emit_int_arith`） | 见 git log |
 | [第 24 章](ch24-write终端硬化.md) | write 终端硬化：native 真落盘、CSV 输出逐字节三方对拍、输入侧缺口记录 | `pebble-runtime/src/csv_out.rs`、`pebble-driver/tests/write_diff.rs` | 见 git log |
 | [第 25 章](ch25-CSV输入解析硬化.md) | CSV 输入解析硬化：`""` 语义定稿、解析器状态机重写、JIT 两个 bug、工件版本 v4 | `pebble-runtime/src/exec.rs`（`parse_csv`）、`pebble-driver/tests/csv_input_diff.rs` | 见 git log |
+| [第 26 章](ch26-表达式全集IR编码.md) | 表达式全集 IR 编码：i64 算术、f64、if、cast 全进机器码（搬空 ch19 诚实边界） | `pebble-mlir/src/jit_expr.rs`、`pebble-runtime/src/aot.rs` | 见 git log |
 | [附录 A](appendix-ci-发布门禁.md) | CI 与发布门禁：把纪律变成机器 | `.github/workflows/*`、`docs_gate.rs` | 见 git log |
 
 > M0 的实现以单个大提交 `3bccd59` 收口（教训：教程驱动应当「每章一 commit」）。从第 8 章起严格执行：一章一个 commit，读者 checkout 到该章的提交就能复现本章内容。
 
 ## 后续章节规划（实现一章、写一章）
 
-- 第 26 章：P0 表达式全集 IR 编码（Sub/Mul/Div、f64 finite、cast、if）+ 向量化批处理入口 ABI——搬空 ch19 诚实边界清单
 - 第 27 章：行级算子进 IR——scan/filter/extend/select 变 `scf.for` 列式批循环，runtime 退到 CSV 解码与分配器
 - 第 28 章：聚合状态机进 IR——分组哈希与累加搬出宿主
 - 第 29 章：sort/take 与输出格式化；排序内核先走 runtime 调用（诚实标注）
