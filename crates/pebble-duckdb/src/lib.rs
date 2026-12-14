@@ -26,8 +26,10 @@ const I64_MAX: &str = "9223372036854775807";
 
 /// 工件形态的版本标识，写进 canonical SQL 的第一行。
 /// v1：每个算子一层子查询。v2：连续的行级算子融合进同一层 SELECT。
-/// 它参与工件哈希，所以 v1 与 v2 的工件不可能得到相同的哈希——旧审批对不上新构建。
-pub const ARTIFACT_HEADER: &str = "-- pebble-duckdb artifact v2 (canonical)";
+/// **v3（ch23）**：整数除法守卫从浮点 `/` 改为整数 `//`，取模补 `MIN % -1` 特判。
+/// 它参与工件哈希，所以不同版本的工件不可能得到相同的哈希——旧审批对不上新构建。
+/// v0.2.0 发布的是 v2 形态；按 design-decisions §7.1，发布后的形态改变必须升版本。
+pub const ARTIFACT_HEADER: &str = "-- pebble-duckdb artifact v3 (canonical)";
 
 /// 编译 HIR 为 DuckDB SQL 工件。lock_of 按 SourceKind 提供对应 Schema lock。
 /// memory_limit_mb 进 canonical SQL 前言——运行时资源上限是被审内容（ch13）。
@@ -702,7 +704,11 @@ impl Codegen<'_> {
                 )
             }
             Div => {
-                let hexpr = format!("({}) / ({})", hl, hr);
+                // ch23：**必须用 `//`（整数除法）**——DuckDB 的 `/` 是浮点除法，
+                // HUGEINT 相除返回 DOUBLE，53 位尾数让 `MAX / 1` 与 `MIN / -1`
+                // 都溢出（实测报错 "can't be cast because out of range"）。
+                // `//` 返回 HUGEINT 且向零截断，与 Rust 的 i64 除法一致。
+                let hexpr = format!("({}) // ({})", hl, hr);
                 format!(
                     "CASE WHEN ({l}) IS NULL THEN NULL WHEN ({r}) IS NULL THEN NULL WHEN ({r}) = 0 THEN NULL WHEN {hexpr} BETWEEN {I64_MIN} AND {I64_MAX} THEN CAST({hexpr} AS BIGINT) ELSE NULL END",
                     l = l,
@@ -711,7 +717,10 @@ impl Codegen<'_> {
                 )
             }
             Mod => format!(
-                "CASE WHEN ({l}) IS NULL THEN NULL WHEN ({r}) IS NULL THEN NULL WHEN ({r}) = 0 THEN NULL ELSE MOD(({l}), ({r})) END",
+                // ch23：`MOD(MIN, -1)` 在 DuckDB 报 "Overflow in division"；
+                // Pebble 语义是 checked_rem → null（Rust 的 checked_rem 对
+                // MIN % -1 返回 None）。唯一溢出点显式特判。
+                "CASE WHEN ({l}) IS NULL THEN NULL WHEN ({r}) IS NULL THEN NULL WHEN ({r}) = 0 THEN NULL WHEN ({l}) = {I64_MIN} AND ({r}) = -1 THEN NULL ELSE MOD(({l}), ({r})) END",
                 l = l,
                 r = r
             ),

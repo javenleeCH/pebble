@@ -41,17 +41,19 @@
 | [第 20 章](ch20-aot骨架.md) | M4 AOT 骨架：`.o` 落盘 + `pebble-runtime` + rustc 链接出 `pipeline.exe`，三方差分 | `pebble-mlir/src/{aot_compile,jit_expr}.rs`、`crates/pebble-runtime/`、`tests/aot_pipeline.rs` | 见 git log |
 | [第 21 章](ch21-join硬化与native哈希连接.md) | join 硬化：DAG 执行、native HashJoin、四个语义分叉的修复 | `pebble-hir/src/physical.rs`、`pebble-runtime/src/exec.rs`、`tests/{physical_dag,join_differential}.rs` | 见 git log |
 | [第 22 章](ch22-lower-upper语义定稿.md) | lower/upper 语义定稿：量化 254 码点、内置简单映射表、双后端守卫、语义版本绑定 | `pebble-hir/src/case_map.rs`、`pebble-duckdb/src/lib.rs`（`case_macros`） | 见 git log |
+| [第 23 章](ch23-语义边界矩阵与distinct硬化.md) | 语义边界矩阵 + distinct 硬化：Kleene 9 格、checked-null 动态用例、守卫漏洞与工件版本 v3 | `pebble-driver/tests/semantics_matrix.rs`、`pebble-duckdb/src/lib.rs`（`emit_int_arith`） | 见 git log |
 | [附录 A](appendix-ci-发布门禁.md) | CI 与发布门禁：把纪律变成机器 | `.github/workflows/*`、`docs_gate.rs` | 见 git log |
 
 > M0 的实现以单个大提交 `3bccd59` 收口（教训：教程驱动应当「每章一 commit」）。从第 8 章起严格执行：一章一个 commit，读者 checkout 到该章的提交就能复现本章内容。
 
 ## 后续章节规划（实现一章、写一章）
 
-- 第 23 章：P0 表达式全集 IR 编码（Sub/Mul/Div、f64 finite、cast、if）+ 向量化批处理入口 ABI——搬空 ch19 诚实边界清单
-- 第 24 章：行级算子进 IR——scan/filter/extend/select 变 `scf.for` 列式批循环，runtime 退到 CSV 解码与分配器
-- 第 25 章：聚合状态机进 IR——分组哈希与累加搬出宿主
-- 第 26 章：sort/take 与输出格式化；排序内核先走 runtime 调用（诚实标注）
-- 第 27 章：`pebble compile` 命令与证据链收口——compile.json、exe 内嵌计划哈希、`run --backend aot`、receipt 记 `aot`
+- 第 24 章：`write` / `print` 硬化——native 端真落盘、CSV 输出格式三方对拍、路径安全与原子性
+- 第 25 章：P0 表达式全集 IR 编码（Sub/Mul/Div、f64 finite、cast、if）+ 向量化批处理入口 ABI——搬空 ch19 诚实边界清单
+- 第 26 章：行级算子进 IR——scan/filter/extend/select 变 `scf.for` 列式批循环，runtime 退到 CSV 解码与分配器
+- 第 27 章：聚合状态机进 IR——分组哈希与累加搬出宿主
+- 第 28 章：sort/take 与输出格式化；排序内核先走 runtime 调用（诚实标注）
+- 第 29 章：`pebble compile` 命令与证据链收口——compile.json、exe 内嵌计划哈希、`run --backend aot`、receipt 记 `aot`
 
 > 排序说明：codegen 融合（第 10 章）原本排在 `having/cast` 之后，提前是因为它修的是已发布后端的一个真实限制，
 > 而且它会改变全部 canonical SQL——越早做，需要重新审批的东西越少。
@@ -65,6 +67,8 @@
 > 路线调整（2026-12-14）：join 硬化（v0.1.1 剩余项，原不在 M4-AOT 序列里）插为第 21 章——它修的是物理计划 id 退化 + CSV null/别名投影两处真分叉，越晚修下游章节越难绕开。原规划的 21–25 章顺延为 22–26。
 
 > 路线调整（2026-12-14）：`lower`/`upper` 语义定稿（v0.1.1 剩余项）插为第 22 章——量化显示 254 个差异码点里 225 个是 Unicode 版本差异，「引擎原生映射」不可控，必须锁定表；越晚定稿，已发布语义与文档的差距越大。原规划的 22–26 章顺延为 23–27。
+
+> 路线调整（2026-12-14）：语义边界矩阵 + distinct 硬化（v0.1.1 剩余项）插为第 23 章——矩阵第一轮就抓到 DuckDB 除法守卫的漏洞（`/` 是浮点除法，`MAX/1` 与 `MIN/-1` 都会溢出报错而非返回 null），并因此升了工件版本（v2 → v3）。测试网加密越早做，后面每一章的改动越有兜底。原规划的 23–27 章顺延为 24–28；`write`/`print` 硬化提为第 24 章。
 
 ## 阅读环境
 

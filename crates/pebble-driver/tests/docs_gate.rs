@@ -46,6 +46,7 @@ const CHAPTERS: &[&str] = &[
     "ch20-aot骨架.md",
     "ch21-join硬化与native哈希连接.md",
     "ch22-lower-upper语义定稿.md",
+    "ch23-语义边界矩阵与distinct硬化.md",
     "appendix-ci-发布门禁.md",
 ];
 
@@ -195,6 +196,8 @@ fn tutorial_referenced_assets_exist() {
         // ch22：lower/upper 语义定稿（内置表 + 双后端守卫 + 语义版本绑定）
         "crates/pebble-hir/src/case_map.rs",
         "docs/draft/spec/04-expressions.md",
+        // ch23：语义边界矩阵与 distinct 硬化
+        "crates/pebble-driver/tests/semantics_matrix.rs",
         "crates/pebble-driver/tests/differential.rs",
         "crates/pebble-parser/tests/recovery.rs",
         "crates/pebble-driver/tests/diagnostics.rs",

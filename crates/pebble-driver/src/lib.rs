@@ -420,11 +420,14 @@ pub struct RunOutcome {
 // ---------- native run（ch16） ----------
 
 /// native 输出的值渲染：原始内容，不带 Debug 格式。
+///
+/// f64 用 `{:?}`（`1.0` → `"1.0"`）而不是 `to_string()`（`1.0` → `"1"`）——
+/// ch23：后者与 DuckDB 的 CSV 输出格式不一致，三方差分无法逐字比对。
 fn render_value(v: Option<&pebble_mlir::Value>) -> String {
     match v {
         Some(pebble_mlir::Value::Str(s)) => s.clone(),
         Some(pebble_mlir::Value::I64(n)) => n.to_string(),
-        Some(pebble_mlir::Value::F64(f)) => f.to_string(),
+        Some(pebble_mlir::Value::F64(f)) => format!("{f:?}"),
         Some(pebble_mlir::Value::Bool(b)) => b.to_string(),
         Some(pebble_mlir::Value::Null) | None => "null".to_string(),
     }

@@ -407,3 +407,15 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 - **native 侧**：查表（`pebble_hir::case_map::lower/upper`），解释器与常量折叠同源——不再用 Rust std 的全映射。
 - **语义版本绑定**：`SEMANTICS_VERSION` 升到 `pebble-semantics-0.2`（进 canonical HIR → 所有程序的 HIR 哈希改变，这是语义变更的诚实表现）；**run 时核对 manifest 的语义版本，不一致则拒绝执行（RUN-005）**——否则「按旧语义审批的 manifest」会被新二进制悄悄重新解释。两条 run 路径都拒绝，已测。
 - ch11 的三处 special case 差集随之删除；`string_builtins_on_duckdb_match_the_spec` 的期望值改为直接取 Pebble 表。
+
+### 7.11 语义边界矩阵与 distinct 硬化（2026-12-14，教程第 23 章）
+
+**v0.1.1 剩余项里的「测试网加密」完成**（矩阵 4 测全绿，含机器码路径）：
+
+- **Kleene 9 格反例矩阵**：9 行数据覆盖 (T/F/N)×(T/F/N)，强 Kleene 的两条吸收律（`F&&N=F`、`T||N=T`）逐格钉住——它们是与弱 Kleene（Bochvar）的分界。
+- **checked-null 动态用例**：`MAX+1`、`MIN/-1`、`MIN%-1`、`MIN*-1`、除零、`1e308*10`（f64 非有限）。
+- **distinct 硬化**：null 键归组（null 与 null 相同）、f64 零值同一性（`-0.0` ≡ `0.0`）、多列去重、屏障语义。
+- **抓到 DuckDB 端守卫漏洞**（ch06 论证过 HUGEINT 够宽，但没验证 `/` 的返回类型）：DuckDB 的 `/` 是**浮点**除法，HUGEINT 相除返回 DOUBLE，53 位尾数让 `MAX/1` 与 `MIN/-1` 在 BETWEEN 判断中通过、CAST 回 BIGINT 时报错。修复：改用整数除法 `//`（返回 HUGEINT、向零截断，与 Rust 一致）；`MOD(MIN,-1)` 补显式特判（DuckDB 原生报 Overflow，Pebble 语义是 null）。
+- **抓到两个渲染/规范化分叉**：native 的 CSV 读入未做 f64 零值规范化（`-0.0` 保留 → distinct 输出 `-0`，DuckDB 输出 `0.0`）；`render_value` 用 `to_string()` 把 `1.0` 渲染成 `"1"`（DuckDB 输出 `"1.0"`）。修复：读入时 `-0.0 → +0.0`，渲染改 `{:?}`。
+- **工件版本 v2 → v3**：守卫改了 canonical SQL 正文 → 所有程序的工件哈希改变；按 §7.1「发布之后的形态改变必须升版本」升头标。docs_gate 当场抓到 ch10/ch11 的示例 SQL 头还写着 v2。
+- 诚实边界：算术全集不含 JIT（Sub/Mul/Div/Mod/f64 不在 JIT 表达式子集，显式报错）；null 与科学计数法指数符号两处归一化是**摘要渲染**差异（已在测试注释说明）；`write`/`print` 仍未硬化（native 只物化不落盘）。

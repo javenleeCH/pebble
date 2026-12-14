@@ -141,7 +141,11 @@ fn read_csv(text: &str, field_ids: &[u32], schema: &pebble_hir::Schema) -> CsvDa
                             .parse::<f64>()
                             .map(|f| {
                                 if f.is_finite() {
-                                    Value::F64(f)
+                                    // ch23：读入值也做零值规范化（-0.0 → +0.0）——
+                                    // P0 语义要求 f64 零值规范化，DuckDB 侧的 DISTINCT
+                                    // 把 -0.0 与 0.0 视为同一行并输出 0.0；native 若
+                                    // 保留 -0.0，去重结果与输出都会分叉（distinct 硬化抓到）。
+                                    Value::F64(if f == 0.0 { 0.0 } else { f })
                                 } else {
                                     Value::Null
                                 }

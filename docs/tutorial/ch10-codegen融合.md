@@ -312,11 +312,13 @@ fn and_all(preds: &[String]) -> String {
 SQL 的形态变了，所有程序的工件哈希都会变。要让旧审批不可能被误用到新构建上，靠的是两个地方：
 
 ```text
-plan.sql 的第一行：          -- pebble-duckdb artifact v2 (canonical)
+plan.sql 的第一行：          -- pebble-duckdb artifact v3 (canonical)
 工件哈希的域分隔前缀：       pebble-backend-artifact/duckdb-sql/v2
 ```
 
 后者参与工件哈希的计算，所以 v1 和 v2 的工件**不可能**得到相同的哈希。
+
+> 版本后来又升了一次（ch23）：整数除法守卫从浮点 `/` 改为整数 `//`、取模补 `MIN % -1` 特判——**SQL 正文变了，所有程序的工件哈希随之改变**，所以头标升到 `artifact v3`。本章讲的融合规则本身没有变；v0.2.0 发布的是 v2 形态，按 design-decisions §7.1「发布之后的形态改变必须升版本」升到 v3。本章下面的示例 SQL 头因此是 v3。
 
 值得注意的是**没有**改的两个字段。`manifest_version` 是 manifest 这个文件格式的版本，格式没变；`backend.version` 是**引擎**（DuckDB）的版本，和 SQL 怎么写无关。我在动手前一度说过要把它们一起升上去，读了 `manifest.rs` 才发现不对——**改版本号之前，先弄清楚那个版本号数的是什么。**
 
@@ -399,7 +401,7 @@ cargo run -p pebble-driver -- build tests/fixtures/codegen/fusion_demo.pebble --
 > 一样属于被审内容，它改变全部 canonical SQL（见 ch13 的顺序契约）。
 
 ```sql
--- pebble-duckdb artifact v2 (canonical)
+-- pebble-duckdb artifact v3 (canonical)
 SET threads TO 1;
 SET memory_limit = '512MB';
 SELECT "f0" AS "order_id", "f4" AS "customer_id", "f5" AS "doubled"
