@@ -106,7 +106,16 @@ impl Cg {
     }
 
     /// packed i128 → (flag: i64 0/1, val: i64)
-    fn unpack(&mut self, packed: &str) -> (String, String) {
+    ///
+    /// ch25：入参若是字符串节点的 `ptr|len` 标记，说明调用方没处理字符串——
+    /// 继续生成会得到非法 IR（`arith.shrui %p0|%p1`），报错是一大段内部文本。
+    /// 这里直接 panic-free 地报错：标记泄漏必须是清晰的一行消息。
+    fn unpack(&mut self, packed: &str) -> Result<(String, String), String> {
+        if packed.contains('|') {
+            return Err("JIT 引擎：字符串节点（ptr|len）被当作 packed 值使用——\
+                 字符串只支持 Eq(str,str) 比较与 is_null（ch25）"
+                .into());
+        }
         let f128 = self.ssa();
         self.lines
             .push(format!("    {f128} = arith.shrui {packed}, %c64 : i128"));
@@ -116,7 +125,7 @@ impl Cg {
         let val = self.ssa();
         self.lines
             .push(format!("    {val} = arith.trunci {packed} : i128 to i64"));
-        (flag, val)
+        Ok((flag, val))
     }
 
     /// (flag: i64, val: i64) → packed i128。**值零扩展**——高位只属于标志。
@@ -237,7 +246,7 @@ fn gen_expr(
             UnaryOp::Not => {
                 // !x：null 传播；值翻转。flag 不动，val ^= 1
                 let packed = gen_expr(cg, inner, field_params)?;
-                let (flag, val) = cg.unpack(&packed);
+                let (flag, val) = cg.unpack(&packed)?;
                 let nv = cg.ssa();
                 cg.lines
                     .push(format!("    {nv} = arith.xori {val}, %c1 : i64"));
@@ -249,12 +258,25 @@ fn gen_expr(
         THirExpr::Call { name, args, .. } => match name {
             BuiltinFn::IsNull => {
                 // is_null(x)：唯一可以透视 null 的入口。结果非空。
-                let packed = gen_expr(cg, &args[0], field_params)?;
-                let (flag, _) = cg.unpack(&packed);
-                let cond = cg.ssa();
-                cg.lines
-                    .push(format!("    {cond} = arith.cmpi ne, {flag}, %c0 : i64"));
-                let v = cg.bool_to_i64(&cond);
+                //
+                // ch25：字符串参数走 len 判据（null ⟺ len < 0）——
+                // 字符串节点在 IR 里是 `ptr|len` 标记，直接 unpack 会生成非法 IR
+                // （ch24 的标记泄漏检查只覆盖返回值，这里是中间子表达式）。
+                let arg = &args[0];
+                let inner = gen_expr(cg, arg, field_params)?;
+                let v = if is_str_typed(arg) {
+                    let (_, len) = as_str_pair(&inner)?;
+                    let cond = cg.ssa();
+                    cg.lines
+                        .push(format!("    {cond} = arith.cmpi slt, {len}, %c0 : i64"));
+                    cg.bool_to_i64(&cond)
+                } else {
+                    let (flag, _) = cg.unpack(&inner)?;
+                    let cond = cg.ssa();
+                    cg.lines
+                        .push(format!("    {cond} = arith.cmpi ne, {flag}, %c0 : i64"));
+                    cg.bool_to_i64(&cond)
+                };
                 Ok(cg.pack("%c0", &v))
             }
             other => Err(format!("JIT 尚不支持内置函数 {other:?}")),
@@ -338,8 +360,8 @@ fn gen_binary(
     if op == And || op == Or {
         let lp = gen_expr(cg, left, field_params)?;
         let rp = gen_expr(cg, right, field_params)?;
-        let (fa, va) = cg.unpack(&lp);
-        let (fb, vb) = cg.unpack(&rp);
+        let (fa, va) = cg.unpack(&lp)?;
+        let (fb, vb) = cg.unpack(&rp)?;
 
         // 定义性吸收：a 为定义性 false(And)/true(Or) ⟺ flag==0 且 val==0(And)/==1(Or)
         // nfa = !fa, nva = !va, nfb = !fb, nvb = !vb —— 全 0/1 i64
@@ -401,8 +423,8 @@ fn gen_binary(
     if op == Add {
         let lp = gen_expr(cg, left, field_params)?;
         let rp = gen_expr(cg, right, field_params)?;
-        let (fa, va) = cg.unpack(&lp);
-        let (fb, vb) = cg.unpack(&rp);
+        let (fa, va) = cg.unpack(&lp)?;
+        let (fb, vb) = cg.unpack(&rp)?;
         // 严格 null 传播：任一 null → null（不进加法）
         let flag = cg.ssa();
         cg.lines
@@ -447,8 +469,8 @@ fn gen_binary(
     };
     let lp = gen_expr(cg, left, field_params)?;
     let rp = gen_expr(cg, right, field_params)?;
-    let (fa, va) = cg.unpack(&lp);
-    let (fb, vb) = cg.unpack(&rp);
+    let (fa, va) = cg.unpack(&lp)?;
+    let (fb, vb) = cg.unpack(&rp)?;
     let cond = cg.ssa();
     cg.lines
         .push(format!("    {cond} = arith.cmpi {pred}, {va}, {vb} : i64"));

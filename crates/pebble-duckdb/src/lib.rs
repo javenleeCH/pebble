@@ -26,10 +26,12 @@ const I64_MAX: &str = "9223372036854775807";
 
 /// 工件形态的版本标识，写进 canonical SQL 的第一行。
 /// v1：每个算子一层子查询。v2：连续的行级算子融合进同一层 SELECT。
-/// **v3（ch23）**：整数除法守卫从浮点 `/` 改为整数 `//`，取模补 `MIN % -1` 特判。
+/// v3（ch23）：整数除法守卫从浮点 `/` 改为整数 `//`，取模补 `MIN % -1` 特判。
+/// v4（ch25）：`read_csv` 显式化方言——`auto_detect = false`、`delim/quote/escape`
+/// 与 `allow_quoted_nulls = false`（`""` 读成空串而非 null，与 native 解析器对齐）。
 /// 它参与工件哈希，所以不同版本的工件不可能得到相同的哈希——旧审批对不上新构建。
 /// v0.2.0 发布的是 v2 形态；按 design-decisions §7.1，发布后的形态改变必须升版本。
-pub const ARTIFACT_HEADER: &str = "-- pebble-duckdb artifact v3 (canonical)";
+pub const ARTIFACT_HEADER: &str = "-- pebble-duckdb artifact v4 (canonical)";
 
 /// 编译 HIR 为 DuckDB SQL 工件。lock_of 按 SourceKind 提供对应 Schema lock。
 /// memory_limit_mb 进 canonical SQL 前言——运行时资源上限是被审内容（ch13）。
@@ -503,6 +505,11 @@ impl Codegen<'_> {
             format!("read_parquet({})", sql_str(&path))
         } else {
             // CSV：显式 columns 规约，读取时按 lock 类型校验/转换（隐式 widening 被禁止）
+            //
+            // ch25：方言参数**全部显式**——`auto_detect = false` 关掉 sniffer
+            // （它读不了含引号内换行的文件，且方言是 Pebble 的语义决定、不该让引擎猜），
+            // `allow_quoted_nulls = false` 让 `""` 读成**空串**而非 null（RFC 4180，
+            // 与 native 解析器一致；此前两端在这里分叉）。
             let mut spec = String::new();
             if let Some(lock) = &lock {
                 for (i, f) in lock.fields.iter().enumerate() {
@@ -513,7 +520,7 @@ impl Codegen<'_> {
                 }
             }
             format!(
-                "read_csv({}, header = true, columns = {{{}}})",
+                "read_csv({}, header = true, auto_detect = false, delim = ',', quote = '\"', escape = '\"', allow_quoted_nulls = false, columns = {{{}}})",
                 sql_str(&path),
                 spec
             )
@@ -1345,9 +1352,14 @@ Table("orders.csv") as o
     ///
     /// 融合只在「相邻且可并」时才改变 SQL。有了这条性质，v1 → v2 的差别就可以被完整地枚举：
     /// 不相邻可并的地方，一个字节都没动。
+    ///
+    /// ch25 注：这条性质的**参照物**是 v1 融合规则下的 scan 文本；ch25 把 `read_csv`
+    /// 的方言参数显式化（`auto_detect = false` 等），scan 文本因此与 v1 不同——
+    /// 那是**跨版本**的方言显式化，与融合无关。本测试钉住的是「单算子不引入额外层」，
+    /// 用当前 codegen 的 scan 作为参照。
     #[test]
     fn single_operator_pipelines_keep_the_v1_text() {
-        let scan = "SELECT \"t0\".\"status\" AS \"f0\", \"t0\".\"amount\" AS \"f1\", \"t0\".\"customer_id\" AS \"f2\" FROM read_csv('orders.csv', header = true, columns = {'status': 'VARCHAR', 'amount': 'BIGINT', 'customer_id': 'VARCHAR'}) AS \"t0\"";
+        let scan = "SELECT \"t0\".\"status\" AS \"f0\", \"t0\".\"amount\" AS \"f1\", \"t0\".\"customer_id\" AS \"f2\" FROM read_csv('orders.csv', header = true, auto_detect = false, delim = ',', quote = '\"', escape = '\"', allow_quoted_nulls = false, columns = {'status': 'VARCHAR', 'amount': 'BIGINT', 'customer_id': 'VARCHAR'}) AS \"t0\"";
         // (算子, 最外层的选择列表, 中间那一层)
         let all = "\"f0\" AS \"status\", \"f1\" AS \"amount\", \"f2\" AS \"customer_id\"";
         let cases = [

@@ -312,7 +312,7 @@ fn and_all(preds: &[String]) -> String {
 SQL 的形态变了，所有程序的工件哈希都会变。要让旧审批不可能被误用到新构建上，靠的是两个地方：
 
 ```text
-plan.sql 的第一行：          -- pebble-duckdb artifact v3 (canonical)
+plan.sql 的第一行：          -- pebble-duckdb artifact v4 (canonical)
 工件哈希的域分隔前缀：       pebble-backend-artifact/duckdb-sql/v2
 ```
 
@@ -401,7 +401,7 @@ cargo run -p pebble-driver -- build tests/fixtures/codegen/fusion_demo.pebble --
 > 一样属于被审内容，它改变全部 canonical SQL（见 ch13 的顺序契约）。
 
 ```sql
--- pebble-duckdb artifact v3 (canonical)
+-- pebble-duckdb artifact v4 (canonical)
 SET threads TO 1;
 SET memory_limit = '512MB';
 SELECT "f0" AS "order_id", "f4" AS "customer_id", "f5" AS "doubled"
@@ -416,7 +416,7 @@ FROM (
                 ELSE NULL END AS "f5"
     FROM (
       SELECT "t0"."order_id" AS "f0", "t0"."status" AS "f1", "t0"."amount" AS "f2", "t0"."score" AS "f3", "t0"."customer_id" AS "f4"
-      FROM read_csv('tests/data/orders.csv', header = true, columns = {'order_id': 'BIGINT', 'status': 'VARCHAR', 'amount': 'BIGINT', 'score': 'DOUBLE', 'customer_id': 'VARCHAR'}) AS "t0"
+      FROM read_csv('tests/data/orders.csv', header = true, auto_detect = false, delim = ',', quote = '"', escape = '"', allow_quoted_nulls = false, columns = {'order_id': 'BIGINT', 'status': 'VARCHAR', 'amount': 'BIGINT', 'score': 'DOUBLE', 'customer_id': 'VARCHAR'}) AS "t0"
     ) AS "s1"
     WHERE ((("f1") = ('paid')))
   ) AS "s3"

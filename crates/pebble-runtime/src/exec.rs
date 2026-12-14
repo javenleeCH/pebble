@@ -63,39 +63,95 @@ struct CsvData {
     columns: Vec<(u32, String)>,
 }
 
-/// 极简 CSV 解析：按逗号分割、处理双引号、跳过表头。
-/// 测试数据的约束：无嵌套引号、无内嵌换行——足够覆盖 M0 demo。
+/// RFC 4180 兼容的 CSV 解析（ch25 重写为状态机）。
 ///
-/// **每个字段带「是否被引号包过」标记**（ch20）：DuckDB 的 CSV 默认把**未加引号的
-/// 空单元**读成 NULL、把 `""` 读成空串。native 此前不区分两者，可空字符串列的
-/// null 语义与 DuckDB 分叉——join 的 null 键用例当场抓到（null 键竟匹配了 null 键）。
+/// 规则（与 DuckDB `read_csv(auto_detect = false, quote = '"', escape = '"',
+/// allow_quoted_nulls = false)` 实测对齐）：
+///
+/// - **字段开头的 `"`** 进入引号模式；引号内的 `,` 与换行都是**字面**；
+/// - 引号内的 `""` 是**字面引号**（转义）；单个 `"` 退出引号模式；
+/// - 引号外的 `,` 结束字段；`\n`（含 `\r\n`）结束记录；
+/// - 每个字段带「是否被引号包过」标记——`""` 是**空串**，未加引号的空是 **NULL**
+///   （ch20/ch25：这是与 DuckDB 显式对齐的语义，两端此前分叉）。
+///
+/// 之前的实现按行切分（`text.lines()`），引号内的换行会被切断、`""` 会被吞掉——
+/// 复杂 CSV 静默读错。非法输入（引号未闭合等）本解析器**宽松处理**（不报错），
+/// DuckDB 侧 strict_mode 会报错——这是已知的诚实边界，见教程第 25 章。
 fn parse_csv(text: &str) -> Vec<Vec<(String, bool)>> {
-    let mut records = Vec::new();
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let mut fields = Vec::new();
-        let mut current = String::new();
-        let mut in_quotes = false;
-        let mut was_quoted = false;
-        for ch in line.chars() {
+    let mut records: Vec<Vec<(String, bool)>> = Vec::new();
+    let mut fields: Vec<(String, bool)> = Vec::new();
+    let mut current = String::new();
+    let mut was_quoted = false;
+    let mut in_quotes = false;
+    // 字段是否已开始（区分「字段开头的引号」与「字段中间的引号」）
+    let mut field_started = false;
+    let mut chars = text.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if in_quotes {
             match ch {
                 '"' => {
-                    in_quotes = !in_quotes;
-                    was_quoted = true;
+                    if chars.peek() == Some(&'"') {
+                        chars.next(); // 消费第二个引号
+                        current.push('"'); // 字面引号
+                    } else {
+                        in_quotes = false; // 退出引号模式
+                    }
                 }
-                ',' if !in_quotes => {
-                    fields.push((current.clone(), was_quoted));
-                    current.clear();
+                _ => current.push(ch), // 引号内：逗号与换行都是字面
+            }
+            continue;
+        }
+        match ch {
+            '"' if !field_started => {
+                in_quotes = true;
+                was_quoted = true;
+                field_started = true;
+            }
+            ',' => {
+                fields.push((std::mem::take(&mut current), was_quoted));
+                was_quoted = false;
+                field_started = false;
+            }
+            '\n' => {
+                fields.push((std::mem::take(&mut current), was_quoted));
+                was_quoted = false;
+                field_started = false;
+                // 空行（只有一个未加引号的空字段）跳过——与旧行为一致
+                if !(fields.len() == 1 && !fields[0].1 && fields[0].0.trim().is_empty()) {
+                    records.push(std::mem::take(&mut fields));
+                } else {
+                    fields.clear();
+                }
+            }
+            '\r' => {
+                // CRLF 的 \r：交给后面的 \n 结束记录；孤立的 \r 也当行尾
+                if chars.peek() != Some(&'\n') {
+                    fields.push((std::mem::take(&mut current), was_quoted));
                     was_quoted = false;
+                    field_started = false;
+                    if !(fields.len() == 1 && !fields[0].1 && fields[0].0.trim().is_empty()) {
+                        records.push(std::mem::take(&mut fields));
+                    } else {
+                        fields.clear();
+                    }
                 }
-                _ => current.push(ch),
+            }
+            _ => {
+                current.push(ch);
+                field_started = true;
             }
         }
-        fields.push((current, was_quoted));
-        records.push(fields);
     }
+
+    // 文件末尾没有换行符的最后一条记录
+    if field_started || !current.is_empty() || !fields.is_empty() {
+        fields.push((current, was_quoted));
+        if !(fields.len() == 1 && !fields[0].1 && fields[0].0.trim().is_empty()) {
+            records.push(fields);
+        }
+    }
+
     records
 }
 
@@ -685,5 +741,95 @@ fn compare_values(a: &Value, b: &Value) -> std::cmp::Ordering {
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
         _ => Ordering::Equal,
+    }
+}
+
+#[cfg(test)]
+mod csv_tests {
+    use super::parse_csv;
+
+    fn cells(line: &str) -> Vec<(String, bool)> {
+        parse_csv(line).into_iter().next().unwrap_or_default()
+    }
+
+    /// 基础：逗号分隔、无引号。
+    #[test]
+    fn plain_fields() {
+        assert_eq!(
+            cells("a,b,c\n"),
+            vec![
+                ("a".to_string(), false),
+                ("b".to_string(), false),
+                ("c".to_string(), false)
+            ]
+        );
+    }
+
+    /// 引号内的逗号是字面。
+    #[test]
+    fn quoted_comma_is_literal() {
+        assert_eq!(
+            cells("1,\"has,comma\"\n"),
+            vec![("1".to_string(), false), ("has,comma".to_string(), true)]
+        );
+    }
+
+    /// ch25：引号内的 `""` 是字面引号（旧实现会把它吞掉）。
+    #[test]
+    fn doubled_quote_is_literal_quote() {
+        assert_eq!(
+            cells("2,\"has\"\"quote\"\n"),
+            vec![("2".to_string(), false), ("has\"quote".to_string(), true)]
+        );
+    }
+
+    /// ch25：引号内的换行是字面——旧实现按行切分会把它切断。
+    #[test]
+    fn quoted_newline_is_literal() {
+        let records = parse_csv("3,\"has\nnewline\"\n");
+        assert_eq!(records.len(), 1, "引号内换行不产生新记录：{records:?}");
+        assert_eq!(
+            records[0],
+            vec![("3".to_string(), false), ("has\nnewline".to_string(), true)]
+        );
+    }
+
+    /// ch25：`""` 是空串（quoted = true），裸空是 NULL（quoted = false）——
+    /// 这条区分是 ch20 引入、ch25 与 DuckDB 显式对齐的语义。
+    #[test]
+    fn empty_string_and_null_are_distinguished() {
+        let c = cells("4,\"\",5,\n");
+        assert_eq!(c.len(), 4);
+        assert_eq!(c[1], (String::new(), true), " `\"\"` 是空串");
+        assert_eq!(c[3], (String::new(), false), "裸空是 NULL");
+    }
+
+    /// CRLF 行尾：引号外被吃掉，引号内原样保留（DuckDB 实测 len=12）。
+    #[test]
+    fn crlf_outside_quotes_is_line_ending_inside_is_literal() {
+        let records = parse_csv("id,s\r\n1,\"has\r\nnewline\"\r\n");
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0][0], ("id".to_string(), false));
+        assert_eq!(records[1][1], ("has\r\nnewline".to_string(), true));
+    }
+
+    /// 空行跳过（与旧行为一致）。
+    #[test]
+    fn blank_lines_are_skipped() {
+        let records = parse_csv("a\n\nb\n");
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0][0].0, "a");
+        assert_eq!(records[1][0].0, "b");
+    }
+
+    /// 文件末尾无换行符的最后一条记录仍要产出。
+    #[test]
+    fn last_record_without_trailing_newline() {
+        let records = parse_csv("a,b\n1,2");
+        assert_eq!(records.len(), 2);
+        assert_eq!(
+            records[1],
+            vec![("1".to_string(), false), ("2".to_string(), false)]
+        );
     }
 }

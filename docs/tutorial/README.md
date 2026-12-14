@@ -43,13 +43,13 @@
 | [第 22 章](ch22-lower-upper语义定稿.md) | lower/upper 语义定稿：量化 254 码点、内置简单映射表、双后端守卫、语义版本绑定 | `pebble-hir/src/case_map.rs`、`pebble-duckdb/src/lib.rs`（`case_macros`） | 见 git log |
 | [第 23 章](ch23-语义边界矩阵与distinct硬化.md) | 语义边界矩阵 + distinct 硬化：Kleene 9 格、checked-null 动态用例、守卫漏洞与工件版本 v3 | `pebble-driver/tests/semantics_matrix.rs`、`pebble-duckdb/src/lib.rs`（`emit_int_arith`） | 见 git log |
 | [第 24 章](ch24-write终端硬化.md) | write 终端硬化：native 真落盘、CSV 输出逐字节三方对拍、输入侧缺口记录 | `pebble-runtime/src/csv_out.rs`、`pebble-driver/tests/write_diff.rs` | 见 git log |
+| [第 25 章](ch25-CSV输入解析硬化.md) | CSV 输入解析硬化：`""` 语义定稿、解析器状态机重写、JIT 两个 bug、工件版本 v4 | `pebble-runtime/src/exec.rs`（`parse_csv`）、`pebble-driver/tests/csv_input_diff.rs` | 见 git log |
 | [附录 A](appendix-ci-发布门禁.md) | CI 与发布门禁：把纪律变成机器 | `.github/workflows/*`、`docs_gate.rs` | 见 git log |
 
 > M0 的实现以单个大提交 `3bccd59` 收口（教训：教程驱动应当「每章一 commit」）。从第 8 章起严格执行：一章一个 commit，读者 checkout 到该章的提交就能复现本章内容。
 
 ## 后续章节规划（实现一章、写一章）
 
-- 第 25 章：CSV 输入解析硬化——`""` 的 null/空串语义定稿 + native 解析器支持引号转义与引号内换行
 - 第 26 章：P0 表达式全集 IR 编码（Sub/Mul/Div、f64 finite、cast、if）+ 向量化批处理入口 ABI——搬空 ch19 诚实边界清单
 - 第 27 章：行级算子进 IR——scan/filter/extend/select 变 `scf.for` 列式批循环，runtime 退到 CSV 解码与分配器
 - 第 28 章：聚合状态机进 IR——分组哈希与累加搬出宿主
@@ -70,6 +70,8 @@
 > 路线调整（2026-12-14）：`lower`/`upper` 语义定稿（v0.1.1 剩余项）插为第 22 章——量化显示 254 个差异码点里 225 个是 Unicode 版本差异，「引擎原生映射」不可控，必须锁定表；越晚定稿，已发布语义与文档的差距越大。原规划的 22–26 章顺延为 23–27。
 
 > 路线调整（2026-12-14）：语义边界矩阵 + distinct 硬化（v0.1.1 剩余项）插为第 23 章——矩阵第一轮就抓到 DuckDB 除法守卫的漏洞（`/` 是浮点除法，`MAX/1` 与 `MIN/-1` 都会溢出报错而非返回 null），并因此升了工件版本（v2 → v3）。测试网加密越早做，后面每一章的改动越有兜底。原规划的 23–27 章顺延为 24–28；`write`/`print` 硬化提为第 24 章。
+
+> 路线调整（2026-12-14）：CSV 输入解析硬化插为第 25 章——ch24 把三个输入侧缺口记成边界后，本章实测发现 DuckDB 的 sniffer 读不了内嵌换行（要 `auto_detect = false` 才绕开）、引号空串默认读成 null（要 `allow_quoted_nulls = false` 才是空串）；native 解析器从「按行切分」重写为状态机（引号内换行不再切断记录、`""` 不再被吞掉）。codegen 因此升工件版本 v4。原规划的 25–29 章顺延为 26–30。
 
 ## 阅读环境
 

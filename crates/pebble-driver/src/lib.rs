@@ -419,20 +419,6 @@ pub struct RunOutcome {
 
 // ---------- native run（ch16） ----------
 
-/// native 输出的值渲染：原始内容，不带 Debug 格式。
-///
-/// f64 用 `{:?}`（`1.0` → `"1.0"`）而不是 `to_string()`（`1.0` → `"1"`）——
-/// ch23：后者与 DuckDB 的 CSV 输出格式不一致，三方差分无法逐字比对。
-fn render_value(v: Option<&pebble_mlir::Value>) -> String {
-    match v {
-        Some(pebble_mlir::Value::Str(s)) => s.clone(),
-        Some(pebble_mlir::Value::I64(n)) => n.to_string(),
-        Some(pebble_mlir::Value::F64(f)) => format!("{f:?}"),
-        Some(pebble_mlir::Value::Bool(b)) => b.to_string(),
-        Some(pebble_mlir::Value::Null) | None => "null".to_string(),
-    }
-}
-
 /// `pebble run <build_dir> --backend native`
 ///
 /// ch16（M4）：用 Rust 解释器执行 PhysicalPlan（ch15 的求值器/执行器）。
@@ -588,18 +574,15 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
                     }
                 }
                 _ => {
-                    // 渲染输出（与 DuckDB 路径类似：行数 + 前几行）
+                    // 渲染输出（与 DuckDB 路径类似：行数 + 前几行）。
+                    // ch25：行渲染走 CSV 规则——DuckDB 路径的摘要来自 `duckdb -csv`
+                    // 的 stdout（带引号转义：`"has,comma"`、`""`），native 此前用
+                    // render_value 裸拼，两端摘要对不上复杂值。null 渲染成裸空、
+                    // 空串渲染成 `""`（与 write 落盘同一套规则）。
                     let lines: Vec<String> = native
                         .rows
                         .iter()
-                        .map(|row| {
-                            native
-                                .columns
-                                .iter()
-                                .map(|(fid, _)| render_value(row.get(fid)))
-                                .collect::<Vec<_>>()
-                                .join(",")
-                        })
+                        .map(|row| pebble_runtime::csv_out::render_row_duckdb(row, &native.columns))
                         .collect();
                     let body = lines
                         .iter()

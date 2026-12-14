@@ -541,7 +541,7 @@ having 程序生成的 plan.sql（只调整了换行和缩进）：
 > `SET memory_limit = '512MB';` 前言是第 13 章加的。
 
 ```sql
--- pebble-duckdb artifact v3 (canonical)
+-- pebble-duckdb artifact v4 (canonical)
 SET threads TO 1;
 SET memory_limit = '512MB';
 SELECT "f5" AS "customer_id", "f6" AS "n", "f7" AS "total" FROM (
@@ -556,7 +556,7 @@ SELECT "f5" AS "customer_id", "f6" AS "n", "f7" AS "total" FROM (
            "t0"."amount" AS "f2",
            "t0"."score" AS "f3",
            "t0"."customer_id" AS "f4"
-       FROM read_csv('tests/data/orders.csv', header = true, columns = {'order_id': 'BIGINT', 'status': 'VARCHAR', 'amount': 'BIGINT', 'score': 'DOUBLE', 'customer_id': 'VARCHAR'}) AS "t0"
+       FROM read_csv('tests/data/orders.csv', header = true, auto_detect = false, delim = ',', quote = '"', escape = '"', allow_quoted_nulls = false, columns = {'order_id': 'BIGINT', 'status': 'VARCHAR', 'amount': 'BIGINT', 'score': 'DOUBLE', 'customer_id': 'VARCHAR'}) AS "t0"
     ) AS "s1"
      GROUP BY "f4"
      HAVING (((((CASE WHEN (SUM(CAST(("f2") AS HUGEINT))) IS NULL THEN NULL WHEN (SUM(CAST(("f2") AS HUGEINT))) BETWEEN -9223372036854775808 AND 9223372036854775807 THEN CAST((SUM(CAST(("f2") AS HUGEINT))) AS BIGINT) ELSE NULL END) > (1000))) AND (((COUNT(*)) >= (2)))))
@@ -577,7 +577,7 @@ cast 程序生成的 plan.sql（只调整了换行和缩进）：
 > `SET memory_limit = '512MB';` 前言是第 13 章加的。
 
 ```sql
--- pebble-duckdb artifact v3 (canonical)
+-- pebble-duckdb artifact v4 (canonical)
 SET threads TO 1;
 SET memory_limit = '512MB';
 SELECT "f0" AS "s", "f1" AS "x", "f3" AS "whole" FROM (
@@ -595,7 +595,7 @@ SELECT "f0" AS "s", "f1" AS "x", "f3" AS "whole" FROM (
         SELECT "t0"."s" AS "f0",
              "t0"."x" AS "f1",
              "t0"."n" AS "f2"
-         FROM read_csv('tests/data/casts.csv', header = true, columns = {'s': 'VARCHAR', 'x': 'DOUBLE', 'n': 'BIGINT'}) AS "t0"
+         FROM read_csv('tests/data/casts.csv', header = true, auto_detect = false, delim = ',', quote = '"', escape = '"', allow_quoted_nulls = false, columns = {'s': 'VARCHAR', 'x': 'DOUBLE', 'n': 'BIGINT'}) AS "t0"
       ) AS "s1"
     ) AS "s2"
      LIMIT 2

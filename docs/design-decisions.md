@@ -430,3 +430,16 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 - **JIT 字符串结果缺口（修了最误导人的部分）**：字符串节点的 `ptr|len` 标记泄漏成返回值会生成非法 IR，报错是一大段内部 IR 文本。修复：`codegen_func` 提前拒绝标记泄漏 / 字符串结果 / f64 结果，给一句人能看懂的话。
 - **输入侧三个缺口（记录边界，留给下一章）**：引号转义 `""`（native 解析器不支持）、引号内换行（native 不支持，DuckDB sniffer 拒绝整份文件）、**`""` 的 null/空串语义分叉**（DuckDB 读成 null，native 按 RFC 4180 读成空串——对齐要改 codegen 的 `allow_quoted_nulls`，会动 canonical SQL 并升工件版本，且需先定语义）。
 - 诚实边界：print 仍是摘要（≡ collect）；路径不做沙箱（路径进 canonical SQL 是被审内容，但 Pebble 不限制可写位置）；JIT 不支持字符串结果（输出侧转义的三方覆盖由 runtime 单测 + DuckDB≡解释器承担）；AOT 的 write 未接（`run_plan` 仍只物化）。
+
+### 7.13 CSV 输入解析硬化（2026-12-14，教程第 25 章）
+
+**ch24 记录的三个输入侧缺口全部收口**（解析器 8 单测 + 三方对拍 4 用例全绿，含机器码）：
+
+- **语义定稿**（与 RFC 4180 一致，正是 ch20/ch21 native 侧已有的规则）：未加引号的空字段 = NULL；加引号的空字段 `""` = 空字符串；引号内的 `""` = 字面引号；引号内的分隔符与换行 = 字面。
+- **先实测再动手**：DuckDB 的 sniffer 读不了含内嵌换行的文件（给了显式方言也照跑）——`auto_detect = false` 才能绕开；`""` 默认读成 NULL——`allow_quoted_nulls = false` 才是空串。两者都写进 codegen：方言是 Pebble 的语义决定，不该让引擎猜。
+- **native 解析器重写为状态机**：旧实现按 `text.lines()` 逐行处理，引号内换行会切断记录、`""` 会被吞掉——复杂 CSV **静默读错**（不报错，错值）。新实现逐字符扫描，8 个单测钉住普通字段/引号内逗号/转义引号/引号内换行/空串 vs NULL/CRLF/空行跳过/末尾无换行。
+- **两个顺带抓到的 bug**：
+  1. JIT 的 `is_null(str)`——字符串参数的 `ptr|len` 标记被直接 `unpack`，生成非法 IR（ch24 的标记泄漏检查只覆盖返回值，这是中间子表达式）。修复：`IsNull` 支持字符串（null ⟺ `len < 0`）+ `unpack` 遇到标记直接报清晰错误。
+  2. 摘要渲染分叉——DuckDB 摘要来自 `duckdb -csv`（带 CSV 转义），native 用 `render_value` 裸拼。修复：native 摘要改用 `csv_out::render_row_duckdb`；`render_value` 删除。
+- **工件版本 v3 → v4**：`read_csv` 参数变了 → 所有程序 canonical SQL 变 → 哈希变。docs_gate 抓到 ch10/ch11 示例过期；`single_operator_pipelines_keep_the_v1_text` 的参照物是 v1 的 scan 文本，注释已说明这是跨版本的方言显式化、与融合无关。
+- 诚实边界：非法 CSV 两端行为不同（native 宽松、DuckDB `strict_mode` 报错）——合法 RFC 4180 一致是验收范围；只支持固定方言（不可配置）；f64 科学计数法摘要仍有字面差异（数值相等）。

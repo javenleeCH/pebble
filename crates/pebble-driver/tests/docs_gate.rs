@@ -48,6 +48,7 @@ const CHAPTERS: &[&str] = &[
     "ch22-lower-upper语义定稿.md",
     "ch23-语义边界矩阵与distinct硬化.md",
     "ch24-write终端硬化.md",
+    "ch25-CSV输入解析硬化.md",
     "appendix-ci-发布门禁.md",
 ];
 
@@ -202,6 +203,8 @@ fn tutorial_referenced_assets_exist() {
         // ch24：write 终端硬化
         "crates/pebble-runtime/src/csv_out.rs",
         "crates/pebble-driver/tests/write_diff.rs",
+        // ch25：CSV 输入解析硬化
+        "crates/pebble-driver/tests/csv_input_diff.rs",
         "crates/pebble-driver/tests/differential.rs",
         "crates/pebble-parser/tests/recovery.rs",
         "crates/pebble-driver/tests/diagnostics.rs",
