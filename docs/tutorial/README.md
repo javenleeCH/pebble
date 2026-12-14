@@ -39,18 +39,18 @@
 | [第 18 章](ch18-jit执行与机器码差分.md) | M4 JIT 执行：checked-null 编码进机器码，与解释器全量对拍 | `pebble-mlir/src/jit.rs`（`CheckedAddJit`） | 见 git log |
 | [第 19 章](ch19-jit接入管道.md) | M4 JIT 接进管道：`--backend native-jit`、骨架可插拔、DuckDB≡机器码三方闭环 | `pebble-mlir/src/{jit_expr,exec}.rs`、`tests/jit_pipeline.rs` | 见 git log |
 | [第 20 章](ch20-aot骨架.md) | M4 AOT 骨架：`.o` 落盘 + `pebble-runtime` + rustc 链接出 `pipeline.exe`，三方差分 | `pebble-mlir/src/{aot_compile,jit_expr}.rs`、`crates/pebble-runtime/`、`tests/aot_pipeline.rs` | 见 git log |
+| [第 21 章](ch21-join硬化与native哈希连接.md) | join 硬化：DAG 执行、native HashJoin、四个语义分叉的修复 | `pebble-hir/src/physical.rs`、`pebble-runtime/src/exec.rs`、`tests/{physical_dag,join_differential}.rs` | 见 git log |
 | [附录 A](appendix-ci-发布门禁.md) | CI 与发布门禁：把纪律变成机器 | `.github/workflows/*`、`docs_gate.rs` | 见 git log |
 
 > M0 的实现以单个大提交 `3bccd59` 收口（教训：教程驱动应当「每章一 commit」）。从第 8 章起严格执行：一章一个 commit，读者 checkout 到该章的提交就能复现本章内容。
 
 ## 后续章节规划（实现一章、写一章）
 
-- 第 20 章：AOT 骨架——同一份 IR 不走 ExecutionEngine，降级成 `.o` 落盘；`pebble-runtime` 静态库；rustc 直驱链接出 `pipeline.exe`；四方差分（DuckDB ≡ 解释器 ≡ JIT ≡ AOT）跑通 `00_m0_revenue`
-- 第 21 章：P0 表达式全集 IR 编码（Sub/Mul/Div、f64 finite、cast、if）+ 向量化批处理入口 ABI——搬空 ch19 诚实边界清单
-- 第 22 章：行级算子进 IR——scan/filter/extend/select 变 `scf.for` 列式批循环，runtime 退到 CSV 解码与分配器
-- 第 23 章：聚合状态机进 IR——分组哈希与累加搬出宿主
-- 第 24 章：sort/take 与输出格式化；排序内核先走 runtime 调用（诚实标注）
-- 第 25 章：`pebble compile` 命令与证据链收口——compile.json、exe 内嵌计划哈希、`run --backend aot`、receipt 记 `aot`
+- 第 22 章：P0 表达式全集 IR 编码（Sub/Mul/Div、f64 finite、cast、if）+ 向量化批处理入口 ABI——搬空 ch19 诚实边界清单
+- 第 23 章：行级算子进 IR——scan/filter/extend/select 变 `scf.for` 列式批循环，runtime 退到 CSV 解码与分配器
+- 第 24 章：聚合状态机进 IR——分组哈希与累加搬出宿主
+- 第 25 章：sort/take 与输出格式化；排序内核先走 runtime 调用（诚实标注）
+- 第 26 章：`pebble compile` 命令与证据链收口——compile.json、exe 内嵌计划哈希、`run --backend aot`、receipt 记 `aot`
 
 > 排序说明：codegen 融合（第 10 章）原本排在 `having/cast` 之后，提前是因为它修的是已发布后端的一个真实限制，
 > 而且它会改变全部 canonical SQL——越早做，需要重新审批的东西越少。
@@ -60,6 +60,8 @@
 > 路线调整（2026-11-25）：原计划第 8 章「补齐 §8.6」。实现时发现语义阶段的多错误报告依赖一项独立的技术（毒化类型），一堂课讲一个核心想法对新手更好，故单列为第 9 章，其后章节顺延一位。
 
 > 路线调整（2026-12-04）：AOT 升为必达形态（M4-AOT 路线修订，见 design-decisions §3.3）。原「表达式全集」章顺延为第 21 章；AOT 骨架提前，因为它复用 ch19 的纯 arith/func IR 与 packed-i128 ABI，且最早给出「自己的编译器产出 .exe」的端到端证明——骨架先行是本系列传统（ch14 先文本、ch15 才执行）。
+
+> 路线调整（2026-12-14）：join 硬化（v0.1.1 剩余项，原不在 M4-AOT 序列里）插为第 21 章——它修的是物理计划 id 退化 + CSV null/别名投影两处真分叉，越晚修下游章节越难绕开。原规划的 21–25 章顺延为 22–26。
 
 ## 阅读环境
 

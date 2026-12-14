@@ -122,10 +122,14 @@ pub fn lower_to_physical(hir: &Hir) -> PhysicalPlan {
 
 fn physical_walk(hir: &Hir, node_id: u32, ops: &mut Vec<PhysicalOperator>) -> u32 {
     let node = &hir.nodes[node_id as usize];
-    let physical_id = ops.len() as u32;
 
+    // **id 必须在子节点全部 emit 之后取**（`ops.len()` 此时才是本算子的下标）。
+    // ch20 修复：此前在函数入口取——对线性链而言所有算子拿到的都是同一个值，
+    // id/input/root 全部退化成 0，执行器只能靠 push 顺序硬撑；join 是第一个
+    // 真正需要 DAG（按 id 取输入）的算子，这个 bug 必须先修。
     match node {
         HirNode::Source { kind, base, .. } => {
+            let id = ops.len() as u32;
             let (format, locator) = match kind {
                 SourceKind::Table { locator, .. } => {
                     let format = if locator.ends_with(".parquet") {
@@ -138,25 +142,32 @@ fn physical_walk(hir: &Hir, node_id: u32, ops: &mut Vec<PhysicalOperator>) -> u3
                 SourceKind::MemoryTable { name, .. } => (ScanFormat::Csv, name.clone()),
             };
             ops.push(PhysicalOperator::Scan {
-                id: physical_id,
+                id,
                 format,
                 locator,
                 schema: base.output.clone(),
             });
+            id
         }
         HirNode::Transform { base, kind } => {
             let input = physical_walk(hir, base.inputs[0], ops);
+            // Join 的右子树在这里才 emit——所以 id 必须等两个子树都 emit 完再取。
+            let right = match kind {
+                TransformKind::Join { .. } => physical_walk(hir, base.inputs[1], ops),
+                _ => 0,
+            };
+            let id = ops.len() as u32;
             match kind {
                 TransformKind::Filter { pred } => {
                     ops.push(PhysicalOperator::VectorFilter {
-                        id: physical_id,
+                        id,
                         input,
                         pred: pred.clone(),
                     });
                 }
                 TransformKind::Extend { bindings } => {
                     ops.push(PhysicalOperator::VectorExtend {
-                        id: physical_id,
+                        id,
                         input,
                         bindings: bindings
                             .iter()
@@ -166,7 +177,7 @@ fn physical_walk(hir: &Hir, node_id: u32, ops: &mut Vec<PhysicalOperator>) -> u3
                 }
                 TransformKind::Select { projections } => {
                     ops.push(PhysicalOperator::Project {
-                        id: physical_id,
+                        id,
                         input,
                         projections: projections
                             .iter()
@@ -175,14 +186,11 @@ fn physical_walk(hir: &Hir, node_id: u32, ops: &mut Vec<PhysicalOperator>) -> u3
                     });
                 }
                 TransformKind::Distinct => {
-                    ops.push(PhysicalOperator::HashDistinct {
-                        id: physical_id,
-                        input,
-                    });
+                    ops.push(PhysicalOperator::HashDistinct { id, input });
                 }
                 TransformKind::Sort { keys } => {
                     ops.push(PhysicalOperator::Sort {
-                        id: physical_id,
+                        id,
                         input,
                         keys: keys
                             .iter()
@@ -191,22 +199,18 @@ fn physical_walk(hir: &Hir, node_id: u32, ops: &mut Vec<PhysicalOperator>) -> u3
                     });
                 }
                 TransformKind::Take { n } => {
-                    ops.push(PhysicalOperator::Limit {
-                        id: physical_id,
-                        input,
-                        n: *n,
-                    });
+                    ops.push(PhysicalOperator::Limit { id, input, n: *n });
                 }
                 TransformKind::Join { on } => {
-                    let right = physical_walk(hir, base.inputs[1], ops);
                     ops.push(PhysicalOperator::HashJoin {
-                        id: physical_id,
+                        id,
                         left: input,
                         right,
                         on: on.clone(),
                     });
                 }
             }
+            id
         }
         HirNode::Aggregate {
             base,
@@ -214,8 +218,9 @@ fn physical_walk(hir: &Hir, node_id: u32, ops: &mut Vec<PhysicalOperator>) -> u3
             bindings,
         } => {
             let input = physical_walk(hir, base.inputs[0], ops);
+            let id = ops.len() as u32;
             ops.push(PhysicalOperator::HashAggregate {
-                id: physical_id,
+                id,
                 input,
                 group_keys: group_keys
                     .iter()
@@ -226,34 +231,29 @@ fn physical_walk(hir: &Hir, node_id: u32, ops: &mut Vec<PhysicalOperator>) -> u3
                     .map(|b| (b.output, b.name.clone(), b.call.clone()))
                     .collect(),
             });
+            id
         }
         HirNode::Terminal { base, kind } => {
             let input = physical_walk(hir, base.inputs[0], ops);
+            let id = ops.len() as u32;
             match kind {
                 crate::TerminalKind::Write { path } => {
                     ops.push(PhysicalOperator::Write {
-                        id: physical_id,
+                        id,
                         input,
                         path: path.clone(),
                     });
                 }
                 crate::TerminalKind::Collect => {
-                    ops.push(PhysicalOperator::Collect {
-                        id: physical_id,
-                        input,
-                    });
+                    ops.push(PhysicalOperator::Collect { id, input });
                 }
                 crate::TerminalKind::Print => {
-                    ops.push(PhysicalOperator::Print {
-                        id: physical_id,
-                        input,
-                    });
+                    ops.push(PhysicalOperator::Print { id, input });
                 }
             }
+            id
         }
     }
-
-    physical_id
 }
 
 #[cfg(test)]

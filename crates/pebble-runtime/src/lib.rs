@@ -22,5 +22,6 @@ pub mod exec;
 pub use aot::{AotEngine, AotFn, BaseType, ParamKind, call_expr_fn, load_plan, render_csv};
 pub use eval::{EvalError, Row, Value, eval_expr};
 pub use exec::{
-    Columns, ExprEngine, InterpreterEngine, NativeResult, execute_plan, execute_plan_with,
+    Columns, ExprEngine, InterpreterEngine, NativeResult, execute_plan, execute_plan_sources,
+    execute_plan_with, single_source,
 };

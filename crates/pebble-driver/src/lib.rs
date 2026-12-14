@@ -515,20 +515,31 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
         }
     }
 
-    // 5. 读取 CSV 数据（第一个有 data_file 的源）
-    let csv_path = manifest
-        .dataset_identities
-        .iter()
-        .find_map(|ds| ds.data_file.as_ref())
-        .ok_or("无数据文件")?;
-    let csv_text = std::fs::read_to_string(csv_path)
-        .map_err(|e| format!("读取数据文件 {} 失败: {}", csv_path, e))?;
+    // 5. 读取**全部**数据源（ch20：join 流水线有多个源；键 = Scan locator）
+    //    identity 形如 `table:{locator}` / `memory:{name}`——Scan 的 locator 正是
+    //    去掉前缀后的那段（见 pebble-hir/src/physical.rs 的 Source → Scan 映射）。
+    let mut sources: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for ds in &manifest.dataset_identities {
+        let file = ds
+            .data_file
+            .as_ref()
+            .ok_or_else(|| format!("数据集 {} 无数据定位", ds.identity))?;
+        let key = ds
+            .identity
+            .strip_prefix("table:")
+            .or_else(|| ds.identity.strip_prefix("memory:"))
+            .unwrap_or(&ds.identity)
+            .to_string();
+        let text = std::fs::read_to_string(file)
+            .map_err(|e| format!("读取数据文件 {} 失败: {}", file, e))?;
+        sources.insert(key, text);
+    }
 
     // 6. HIR → PhysicalPlan → 执行（引擎按 jit 分派；差分保证两者结果一致）
     let plan = pebble_hir::lower_to_physical(&hir);
     let result = if jit {
         #[cfg(feature = "mlir-jit")]
-        let r = pebble_mlir::execute_plan_jit(&plan, &csv_text);
+        let r = pebble_mlir::execute_plan_jit_sources(&plan, &sources);
         #[cfg(not(feature = "mlir-jit"))]
         let r: Result<pebble_mlir::NativeResult, String> =
             Err("此 pebble 二进制未启用 mlir-jit feature——重新构建：\
@@ -536,7 +547,7 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
                 .into());
         r
     } else {
-        pebble_mlir::execute_plan(&plan, &csv_text)
+        pebble_mlir::execute_plan_sources(&plan, &sources)
     };
 
     // 7. 生成 receipt 与输出

@@ -5,14 +5,17 @@
 //! ch20：`AotEngine`——rustc 链接进独立 exe 的机器码（在 [`crate::aot`]）。
 //! **同一个算子骨架**（本文件），三种表达式执行器；差分测试要求逐行一致。
 //!
-//! 支持的算子（M0 demo 全覆盖）：
-//! Scan(Csv) / VectorFilter / VectorExtend / Project / Sort / Limit /
-//! HashAggregate / Collect。
-//! HashJoin 暂未实现（M0 demo 不含 join；实现它需要哈希表构建/探测，后续补）。
+//! 支持的算子：
+//! Scan(Csv) / VectorFilter / VectorExtend / Project / HashDistinct / Sort /
+//! Limit / HashJoin / HashAggregate / Collect（Write/Print 物化不落盘）。
+//!
+//! ch20：骨架改为 **DAG 感知**（按算子 id 取输入）、**多源**（locator → CSV）、
+//! **HashJoin**（等值键提取 + 全谓词复核；无等值键时诚实退化为嵌套循环）。
+//! 只支持 inner join——与 DuckDB codegen 的 `INNER JOIN … ON` 对齐。
 
 use crate::eval::{Row, Value, eval_expr};
 use pebble_hir::{AggFunc, PhysicalOperator, PhysicalPlan, THirExpr};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 // ---------- 表达式引擎（ch19）：骨架不变，引擎可插拔 ----------
 
@@ -62,7 +65,11 @@ struct CsvData {
 
 /// 极简 CSV 解析：按逗号分割、处理双引号、跳过表头。
 /// 测试数据的约束：无嵌套引号、无内嵌换行——足够覆盖 M0 demo。
-fn parse_csv(text: &str) -> Vec<Vec<String>> {
+///
+/// **每个字段带「是否被引号包过」标记**（ch20）：DuckDB 的 CSV 默认把**未加引号的
+/// 空单元**读成 NULL、把 `""` 读成空串。native 此前不区分两者，可空字符串列的
+/// null 语义与 DuckDB 分叉——join 的 null 键用例当场抓到（null 键竟匹配了 null 键）。
+fn parse_csv(text: &str) -> Vec<Vec<(String, bool)>> {
     let mut records = Vec::new();
     for line in text.lines() {
         if line.trim().is_empty() {
@@ -71,23 +78,31 @@ fn parse_csv(text: &str) -> Vec<Vec<String>> {
         let mut fields = Vec::new();
         let mut current = String::new();
         let mut in_quotes = false;
+        let mut was_quoted = false;
         for ch in line.chars() {
             match ch {
-                '"' => in_quotes = !in_quotes,
+                '"' => {
+                    in_quotes = !in_quotes;
+                    was_quoted = true;
+                }
                 ',' if !in_quotes => {
-                    fields.push(current.clone());
+                    fields.push((current.clone(), was_quoted));
                     current.clear();
+                    was_quoted = false;
                 }
                 _ => current.push(ch),
             }
         }
-        fields.push(current);
+        fields.push((current, was_quoted));
         records.push(fields);
     }
     records
 }
 
 /// 从 CSV 文本构建行数据：第一行是表头（列名），后续行按位置映射到 FieldId。
+///
+/// null 规则（与 DuckDB CSV 默认对齐）：**未加引号的空单元 = NULL**；
+/// 加引号的空串 `""` = 空字符串（不是 null）。
 fn read_csv(text: &str, field_ids: &[u32], schema: &pebble_hir::Schema) -> CsvData {
     let records = parse_csv(text);
     if records.is_empty() {
@@ -112,28 +127,34 @@ fn read_csv(text: &str, field_ids: &[u32], schema: &pebble_hir::Schema) -> CsvDa
         let mut row = Row::new();
         for (i, (fid, _name)) in columns.iter().enumerate() {
             if i < record.len() && i < schema.fields.len() {
-                let raw = record[i].trim();
-                let value = match schema.fields[i].ty.base() {
-                    pebble_hir::Type::I64 => {
-                        raw.parse::<i64>().map(Value::I64).unwrap_or(Value::Null)
+                let (cell, quoted) = &record[i];
+                // 引号内的内容按字面（不 trim）；引号外 trim 后为空即 NULL
+                let raw = if *quoted { cell.as_str() } else { cell.trim() };
+                let value = if raw.is_empty() && !quoted {
+                    Value::Null
+                } else {
+                    match schema.fields[i].ty.base() {
+                        pebble_hir::Type::I64 => {
+                            raw.parse::<i64>().map(Value::I64).unwrap_or(Value::Null)
+                        }
+                        pebble_hir::Type::F64 => raw
+                            .parse::<f64>()
+                            .map(|f| {
+                                if f.is_finite() {
+                                    Value::F64(f)
+                                } else {
+                                    Value::Null
+                                }
+                            })
+                            .unwrap_or(Value::Null),
+                        pebble_hir::Type::Bool => match raw {
+                            "true" | "1" => Value::Bool(true),
+                            "false" | "0" => Value::Bool(false),
+                            _ => Value::Null,
+                        },
+                        pebble_hir::Type::Str => Value::Str(raw.to_string()),
+                        pebble_hir::Type::Opt(_) => Value::Null,
                     }
-                    pebble_hir::Type::F64 => raw
-                        .parse::<f64>()
-                        .map(|f| {
-                            if f.is_finite() {
-                                Value::F64(f)
-                            } else {
-                                Value::Null
-                            }
-                        })
-                        .unwrap_or(Value::Null),
-                    pebble_hir::Type::Bool => match raw {
-                        "true" | "1" => Value::Bool(true),
-                        "false" | "0" => Value::Bool(false),
-                        _ => Value::Null,
-                    },
-                    pebble_hir::Type::Str => Value::Str(raw.to_string()),
-                    pebble_hir::Type::Opt(_) => Value::Null,
                 };
                 row.insert(*fid, value);
             }
@@ -143,42 +164,40 @@ fn read_csv(text: &str, field_ids: &[u32], schema: &pebble_hir::Schema) -> CsvDa
     CsvData { rows, columns }
 }
 
-/// 执行 PhysicalPlan：从终端反向走到源，收集数据，逐算子变换。
-/// `execute_plan` = 解释器引擎；`execute_plan_jit`（feature 门控）= MLIR 机器码引擎。
+/// 执行 PhysicalPlan（ch20：DAG 感知 + 多源 + HashJoin）。
+///
+/// `sources` 以 **Scan locator** 为键（Table 的路径 / MemoryTable 的名字）。
+/// 算子按 `plan.operators` 的拓扑序（子先于父）各算一次，结果按算子 id 索引——
+/// join 靠 `left`/`right` 两个 id 取输入，这是 ch19 之前做不到的（id 全是 0）。
 pub fn execute_plan_with<E: ExprEngine>(
     engine: &E,
     plan: &PhysicalPlan,
-    csv_text: &str,
+    sources: &HashMap<String, String>,
 ) -> Result<NativeResult, String> {
-    // 1. 扫描：CSV → Row 列表
-    let scan_op = plan
-        .operators
-        .iter()
-        .find(|op| matches!(op, PhysicalOperator::Scan { .. }))
-        .ok_or("PhysicalPlan 无 Scan 算子")?;
+    // results[id] = (rows, columns)；拓扑序保证取输入时它已算好
+    let mut results: Vec<Option<(Vec<Row>, Columns)>> = vec![None; plan.operators.len()];
 
-    let (schema, field_ids) = match scan_op {
-        PhysicalOperator::Scan { schema, .. } => {
-            let ids: Vec<u32> = schema.fields.iter().map(|f| f.id).collect();
-            (schema, ids)
-        }
-        _ => unreachable!(),
-    };
-
-    let csv = read_csv(csv_text, &field_ids, schema);
-    let mut rows = csv.rows;
-    let mut columns = csv.columns;
-
-    // 2. 按计划顺序执行各算子（PhysicalPlan 的 operators 已按依赖顺序排列）
     for op in &plan.operators {
-        match op {
-            PhysicalOperator::Scan { .. } => {
-                // 已处理
+        let out = match op {
+            PhysicalOperator::Scan {
+                schema, locator, ..
+            } => {
+                let csv_text = sources
+                    .get(locator)
+                    .ok_or_else(|| format!("缺少数据源 `{locator}` 的 CSV 文本"))?;
+                let field_ids: Vec<u32> = schema.fields.iter().map(|f| f.id).collect();
+                let csv = read_csv(csv_text, &field_ids, schema);
+                (csv.rows, csv.columns)
             }
-            PhysicalOperator::VectorFilter { pred, .. } => {
+            PhysicalOperator::VectorFilter { input, pred, .. } => {
+                let (mut rows, columns) = take_result(&mut results, *input)?;
                 rows.retain(|row| matches!(engine.eval(pred, row), Ok(Value::Bool(true))));
+                (rows, columns)
             }
-            PhysicalOperator::VectorExtend { bindings, .. } => {
+            PhysicalOperator::VectorExtend {
+                input, bindings, ..
+            } => {
+                let (mut rows, mut columns) = take_result(&mut results, *input)?;
                 for row in rows.iter_mut() {
                     for (fid, _, expr) in bindings {
                         // 纯字段引用短路（含字符串字段复制——机器码 ABI 不回传字符串，
@@ -189,38 +208,48 @@ pub fn execute_plan_with<E: ExprEngine>(
                         row.insert(*fid, v);
                     }
                 }
-                // 更新列信息：新字段追加
+                // 新字段追加到列信息
                 for (fid, name, _) in bindings {
                     if !columns.iter().any(|(f, _)| f == fid) {
                         columns.push((*fid, name.clone()));
                     }
                 }
+                (rows, columns)
             }
-            PhysicalOperator::Project { projections, .. } => {
-                let new_columns: Vec<(u32, String)> = projections
+            PhysicalOperator::Project {
+                input, projections, ..
+            } => {
+                let (rows, _) = take_result(&mut results, *input)?;
+                let new_columns: Columns = projections
                     .iter()
                     .map(|(fid, name, _)| (*fid, name.clone()))
                     .collect();
+                // ch20 修复：投影必须**求值表达式**并写入 `output` 字段 id——
+                // 语义层对「无 as」保留字段身份（output == 源字段 id，拷贝即可），
+                // 但「有 as」会分配**新** id，此前只按 fid 拷贝导致带别名的投影静默变 NULL。
+                // 纯字段引用走 `eval_field_or` 短路（行取值，两引擎同语义）。
                 let new_rows: Vec<Row> = rows
                     .iter()
                     .map(|row| {
                         let mut new_row = Row::new();
-                        for (fid, _, _) in projections {
-                            if let Some(v) = row.get(fid) {
-                                new_row.insert(*fid, v.clone());
+                        for (fid, _, expr) in projections {
+                            if let Ok(v) = eval_field_or(engine, expr, row) {
+                                new_row.insert(*fid, v);
                             }
                         }
                         new_row
                     })
                     .collect();
-                rows = new_rows;
-                columns = new_columns;
+                (new_rows, new_columns)
             }
-            PhysicalOperator::HashDistinct { .. } => {
+            PhysicalOperator::HashDistinct { input, .. } => {
+                let (mut rows, columns) = take_result(&mut results, *input)?;
                 let mut seen = std::collections::BTreeSet::new();
                 rows.retain(|row| seen.insert(row.clone()));
+                (rows, columns)
             }
-            PhysicalOperator::Sort { keys, .. } => {
+            PhysicalOperator::Sort { input, keys, .. } => {
+                let (mut rows, columns) = take_result(&mut results, *input)?;
                 rows.sort_by(|a, b| {
                     for (expr, desc) in keys {
                         let va = eval_field_or(engine, expr, a).unwrap_or(Value::Null);
@@ -233,37 +262,259 @@ pub fn execute_plan_with<E: ExprEngine>(
                     }
                     std::cmp::Ordering::Equal
                 });
+                (rows, columns)
             }
-            PhysicalOperator::Limit { n, .. } => {
+            PhysicalOperator::Limit { input, n, .. } => {
+                let (mut rows, columns) = take_result(&mut results, *input)?;
                 rows.truncate((*n).max(0) as usize);
+                (rows, columns)
             }
-            PhysicalOperator::HashJoin { .. } => {
-                return Err("HashJoin 尚未在 native 后端实现（M0 demo 不含 join）".into());
+            PhysicalOperator::HashJoin {
+                left, right, on, ..
+            } => {
+                let (l_rows, l_cols) = take_result(&mut results, *left)?;
+                let (r_rows, r_cols) = take_result(&mut results, *right)?;
+                hash_join(engine, &l_rows, &l_cols, &r_rows, &r_cols, on)?
             }
             PhysicalOperator::HashAggregate {
+                input,
                 group_keys,
                 bindings,
                 ..
             } => {
-                let aggregated = hash_aggregate(engine, &rows, group_keys, bindings)?;
-                rows = aggregated.0;
-                columns = aggregated.1;
+                let (rows, _) = take_result(&mut results, *input)?;
+                hash_aggregate(engine, &rows, group_keys, bindings)?
             }
-            PhysicalOperator::Collect { .. } => {
-                // 终端：直接返回
+            PhysicalOperator::Collect { input, .. } => take_result(&mut results, *input)?,
+            // Write / Print 是受控终端效应：native 后端只物化，不落盘不打印
+            PhysicalOperator::Write { input, .. } | PhysicalOperator::Print { input, .. } => {
+                take_result(&mut results, *input)?
             }
-            PhysicalOperator::Write { .. } | PhysicalOperator::Print { .. } => {
-                // 终端：不改变行集
+        };
+        let id = match op {
+            PhysicalOperator::Scan { id, .. }
+            | PhysicalOperator::VectorFilter { id, .. }
+            | PhysicalOperator::VectorExtend { id, .. }
+            | PhysicalOperator::Project { id, .. }
+            | PhysicalOperator::HashDistinct { id, .. }
+            | PhysicalOperator::Sort { id, .. }
+            | PhysicalOperator::Limit { id, .. }
+            | PhysicalOperator::HashJoin { id, .. }
+            | PhysicalOperator::HashAggregate { id, .. }
+            | PhysicalOperator::Collect { id, .. }
+            | PhysicalOperator::Write { id, .. }
+            | PhysicalOperator::Print { id, .. } => *id,
+        };
+        results[id as usize] = Some(out);
+    }
+
+    let (rows, columns) = take_result(&mut results, plan.root)?;
+    Ok(NativeResult { rows, columns })
+}
+
+/// 取走某个算子的结果（每个算子的结果只被消费一次）。
+fn take_result(
+    results: &mut [Option<(Vec<Row>, Columns)>],
+    id: u32,
+) -> Result<(Vec<Row>, Columns), String> {
+    results
+        .get_mut(id as usize)
+        .and_then(Option::take)
+        .ok_or_else(|| format!("内部错误：算子 {id} 的结果不存在或被重复消费"))
+}
+
+/// 单源便捷入口（ch15/ch19 语义不变）：把唯一 Scan 的 locator 映射到给定 CSV。
+pub fn execute_plan(plan: &PhysicalPlan, csv_text: &str) -> Result<NativeResult, String> {
+    execute_plan_with(&InterpreterEngine, plan, &single_source(plan, csv_text)?)
+}
+
+/// 多源入口（join 流水线用）。
+pub fn execute_plan_sources(
+    plan: &PhysicalPlan,
+    sources: &HashMap<String, String>,
+) -> Result<NativeResult, String> {
+    execute_plan_with(&InterpreterEngine, plan, sources)
+}
+
+/// 单源便捷入口的诚实边界：计划里必须**恰好**一个 Scan，否则报错（不静默取第一个）。
+/// 公开给编译器侧（pebble-mlir 的 JIT 入口）复用——编组只此一份。
+pub fn single_source(
+    plan: &PhysicalPlan,
+    csv_text: &str,
+) -> Result<HashMap<String, String>, String> {
+    let locators: Vec<&String> = plan
+        .operators
+        .iter()
+        .filter_map(|op| match op {
+            PhysicalOperator::Scan { locator, .. } => Some(locator),
+            _ => None,
+        })
+        .collect();
+    match locators.as_slice() {
+        [one] => {
+            let mut m = HashMap::new();
+            m.insert((*one).clone(), csv_text.to_string());
+            Ok(m)
+        }
+        [] => Err("PhysicalPlan 无 Scan 算子".into()),
+        many => Err(format!(
+            "这是单源便捷入口，但计划有 {} 个数据源（{:?}）——请用 execute_plan_sources",
+            many.len(),
+            many
+        )),
+    }
+}
+
+// ---------- HashJoin（ch20）----------
+
+/// 哈希连接：build 右表 → probe 左表。
+///
+/// 语义（与 DuckDB codegen 的 `INNER JOIN … ON` 对齐）：`on` 求值为 `true` 的行对保留；
+/// `false` 与 `null` 都丢弃（HIR 注释：「on=true 才保留行对」）。
+///
+/// 实现分两级：
+/// 1. **等值键提取**：取 `on` 的顶层 AND 合取项里形如 `Field(l) == Field(r)`
+///    （一侧属左、一侧属右）的项作为哈希键——build 右表建索引，probe 左表查候选；
+/// 2. **全谓词复核**：候选行对合并后**重新求值整个 `on`**。多出来的非等值合取项、
+///    以及提取不到等值键时（退化为嵌套循环）都靠这一步保底——正确性不依赖提取。
+///
+/// null 键永不匹配（`NULL = NULL` 为 null 不是 true）：任一键分量为 null → 该行无候选。
+fn hash_join<E: ExprEngine>(
+    engine: &E,
+    left_rows: &[Row],
+    left_cols: &Columns,
+    right_rows: &[Row],
+    right_cols: &Columns,
+    on: &pebble_hir::THirExpr,
+) -> Result<(Vec<Row>, Columns), String> {
+    let left_ids: std::collections::BTreeSet<u32> = left_cols.iter().map(|(f, _)| *f).collect();
+    let right_ids: std::collections::BTreeSet<u32> = right_cols.iter().map(|(f, _)| *f).collect();
+
+    // 等值键：Vec<(左字段, 右字段)>
+    let keys = equi_keys(on, &left_ids, &right_ids);
+
+    let mut out_rows: Vec<Row> = Vec::new();
+    let mut merged = Row::new();
+
+    if keys.is_empty() {
+        // 无等值键 → 嵌套循环（诚实退化：O(n·m)，全谓词复核）
+        for l in left_rows {
+            for r in right_rows {
+                if join_pair_keeps(engine, l, r, on, &mut merged) {
+                    out_rows.push(merged.clone());
+                }
+            }
+        }
+    } else {
+        // build：右表按右键元组分桶；任一分量为 null 的行不入桶
+        let mut index: BTreeMap<Vec<Value>, Vec<usize>> = BTreeMap::new();
+        for (i, r) in right_rows.iter().enumerate() {
+            let mut key = Vec::with_capacity(keys.len());
+            let mut any_null = false;
+            for (_, rf) in &keys {
+                match r.get(rf) {
+                    Some(Value::Null) | None => {
+                        any_null = true;
+                        break;
+                    }
+                    Some(v) => key.push(v.clone()),
+                }
+            }
+            if !any_null {
+                index.entry(key).or_default().push(i);
+            }
+        }
+        // probe：左表按键查候选，全谓词复核
+        for l in left_rows {
+            let mut key = Vec::with_capacity(keys.len());
+            let mut any_null = false;
+            for (lf, _) in &keys {
+                match l.get(lf) {
+                    Some(Value::Null) | None => {
+                        any_null = true;
+                        break;
+                    }
+                    Some(v) => key.push(v.clone()),
+                }
+            }
+            if any_null {
+                continue;
+            }
+            if let Some(candidates) = index.get(&key) {
+                for &ri in candidates {
+                    if join_pair_keeps(engine, l, &right_rows[ri], on, &mut merged) {
+                        out_rows.push(merged.clone());
+                    }
+                }
             }
         }
     }
 
-    Ok(NativeResult { rows, columns })
+    // 输出列：左列在前、右列在后（FieldId 全局唯一，合并无冲突）
+    let mut out_cols = left_cols.clone();
+    out_cols.extend(right_cols.iter().cloned());
+    Ok((out_rows, out_cols))
 }
 
-/// 解释器引擎的便捷入口（ch15 语义不变）。
-pub fn execute_plan(plan: &PhysicalPlan, csv_text: &str) -> Result<NativeResult, String> {
-    execute_plan_with(&InterpreterEngine, plan, csv_text)
+/// 合并行对并求值 `on`；只有 `Bool(true)` 保留。`merged` 是复用缓冲。
+fn join_pair_keeps<E: ExprEngine>(
+    engine: &E,
+    l: &Row,
+    r: &Row,
+    on: &pebble_hir::THirExpr,
+    merged: &mut Row,
+) -> bool {
+    merged.clear();
+    for (k, v) in l.iter() {
+        merged.insert(*k, v.clone());
+    }
+    for (k, v) in r.iter() {
+        merged.insert(*k, v.clone());
+    }
+    matches!(engine.eval(on, merged), Ok(Value::Bool(true)))
+}
+
+/// 从 `on` 的顶层 AND 合取项里提取等值键：`Field(l) == Field(r)`，
+/// 一个字段属左、另一个属右。提取不到返回空（调用方退化为嵌套循环）。
+fn equi_keys(
+    expr: &pebble_hir::THirExpr,
+    left_ids: &std::collections::BTreeSet<u32>,
+    right_ids: &std::collections::BTreeSet<u32>,
+) -> Vec<(u32, u32)> {
+    use pebble_hir::{BinOp, THirExpr};
+    let mut out = Vec::new();
+    let mut conjuncts = vec![expr];
+    while let Some(e) = conjuncts.pop() {
+        match e {
+            THirExpr::Binary {
+                op: BinOp::And,
+                left,
+                right,
+                ..
+            } => {
+                conjuncts.push(left);
+                conjuncts.push(right);
+            }
+            THirExpr::Binary {
+                op: BinOp::Eq,
+                left,
+                right,
+                ..
+            } => {
+                if let (THirExpr::Field { field: a, .. }, THirExpr::Field { field: b, .. }) =
+                    (left.as_ref(), right.as_ref())
+                {
+                    if left_ids.contains(a) && right_ids.contains(b) {
+                        out.push((*a, *b));
+                    } else if left_ids.contains(b) && right_ids.contains(a) {
+                        out.push((*b, *a));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// 哈希聚合：按键分组，逐组计算绑定。

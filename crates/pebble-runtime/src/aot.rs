@@ -326,12 +326,16 @@ pub fn load_plan(canonical_hir: &[u8]) -> Result<PhysicalPlan, String> {
 }
 
 /// 执行入口（exe 的 main 调用）：解释器/JIT/AOT 同一个骨架。
+///
+/// 单源入口：计划里必须恰好一个 Scan（多源 join 流水线在 AOT 侧尚未支持——
+/// 诚实边界，见 ch21）。骨架本身已是 DAG + 多源（`execute_plan_with`），
+/// 这里只是把单个 CSV 文本按 locator 编组。
 pub fn run_plan(
     engine: &AotEngine,
     plan: &PhysicalPlan,
     csv_text: &str,
 ) -> Result<NativeResult, String> {
-    execute_plan_with(engine, plan, csv_text)
+    execute_plan_with(engine, plan, &crate::exec::single_source(plan, csv_text)?)
 }
 
 /// 结果渲染为 CSV 文本（含表头；null 渲染为 `null`）。

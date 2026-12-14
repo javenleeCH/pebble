@@ -5,7 +5,7 @@
 //! 三个引擎实现同一个 `ExprEngine` trait，同一个 `execute_plan_with` 骨架。
 
 use pebble_hir::{PhysicalPlan, THirExpr};
-use pebble_runtime::{ExprEngine, NativeResult, Row, Value, execute_plan_with};
+use pebble_runtime::{ExprEngine, NativeResult, Row, Value, execute_plan_with, single_source};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -60,5 +60,13 @@ impl ExprEngine for JitEngine {
 /// MLIR JIT 引擎的入口（ch19）：谓词等真计算走机器码；
 /// 纯字段引用由骨架短路（所有引擎同语义）。
 pub fn execute_plan_jit(plan: &PhysicalPlan, csv_text: &str) -> Result<NativeResult, String> {
-    execute_plan_with(&JitEngine::new(), plan, csv_text)
+    execute_plan_with(&JitEngine::new(), plan, &single_source(plan, csv_text)?)
+}
+
+/// 多源 + JIT（join 流水线用）。
+pub fn execute_plan_jit_sources(
+    plan: &PhysicalPlan,
+    sources: &HashMap<String, String>,
+) -> Result<NativeResult, String> {
+    execute_plan_with(&JitEngine::new(), plan, sources)
 }

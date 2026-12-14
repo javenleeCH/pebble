@@ -44,6 +44,7 @@ const CHAPTERS: &[&str] = &[
     "ch18-jit执行与机器码差分.md",
     "ch19-jit接入管道.md",
     "ch20-aot骨架.md",
+    "ch21-join硬化与native哈希连接.md",
     "appendix-ci-发布门禁.md",
 ];
 
@@ -187,6 +188,9 @@ fn tutorial_referenced_assets_exist() {
         "crates/pebble-runtime/Cargo.toml",
         "crates/pebble-runtime/src/lib.rs",
         "crates/pebble-runtime/src/aot.rs",
+        // ch21：join 硬化与 native HashJoin
+        "crates/pebble-mlir/tests/physical_dag.rs",
+        "crates/pebble-mlir/tests/join_differential.rs",
         "crates/pebble-driver/tests/differential.rs",
         "crates/pebble-parser/tests/recovery.rs",
         "crates/pebble-driver/tests/diagnostics.rs",

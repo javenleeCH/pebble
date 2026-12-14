@@ -32,10 +32,11 @@ pub mod jit_engine;
 pub mod jit_expr;
 
 #[cfg(feature = "mlir-jit")]
-pub use jit_engine::{JitEngine, execute_plan_jit};
+pub use jit_engine::{JitEngine, execute_plan_jit, execute_plan_jit_sources};
 pub use pebble_runtime::{EvalError, Row, Value, eval_expr};
 pub use pebble_runtime::{
-    ExprEngine, InterpreterEngine, NativeResult, execute_plan, execute_plan_with,
+    ExprEngine, InterpreterEngine, NativeResult, execute_plan, execute_plan_sources,
+    execute_plan_with,
 };
 
 use pebble_hir::{

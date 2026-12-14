@@ -356,7 +356,7 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 - 三方闭环：DuckDB ≡ 解释器（ch16）+ 解释器 ≡ 机器码（本章）+ **DuckDB ≡ 机器码端到端**（`realtime_diff` 新测试直证两端）。
 - 表达式级差分抓出第二个真 bug：`i64 as u128` 符号扩展让负数金额被编组成 null——两个整管道差分均未发现（`&&` 定义性 false 恰好吸收了同错），逐行细粒度测试抓到。修复 `as u64 as u128`。结论入教程：管道差分证结果一致，表达式差分证路径一致。
 - receipt：`actual_engine.name = native-jit`——机器码执行进入证据链；非 feature 构建诚实报错。
-- 诚实边界（ch21 逐项搬空）：表达式子集（无 f64/Sub/Mul/Div/cast/if）、聚合状态机在宿主（与主流引擎的 codegen 边界一致）、逐行编组无向量化。
+- 诚实边界（ch22 逐项搬空）：表达式子集（无 f64/Sub/Mul/Div/cast/if）、聚合状态机在宿主（与主流引擎的 codegen 边界一致）、逐行编组无向量化。
 
 ### 7.8 M4-AOT 执行状态（2026-12-04，教程第 20 章）
 
@@ -367,4 +367,18 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 - **packed ABI 教训（实测）**：MLIR 的 C 接口包装对 i128 返回走 RAX:RDX（SysV 风格），rustc 的 windows-msvc 期望 sret（Win64 风格）——直接 extern 声明拿到未写过的栈内存。AOT 调 `_mlir_<name>` packed 符号（指针数组 ABI，与 invoke_packed 同约定），编组与 JIT 共一份。
 - 计划是数据：exe 以 `include_bytes!` 嵌入 canonical.hir，启动时反序列化 + lower；被编译的只有行级表达式（ch19 边界的 AOT 化）。
 - 顺手修复两个 ch19 潜伏 bug（均为「静默错」）：VectorExtend 吞引擎错误（字符串绑定整列无声消失）→ `eval_field_or` 短路 + 错误传播；count(x) 把 Err 当非空计数 → 显式传播。
-- 诚实边界（ch21+ 搬空）：表达式子集同 ch19、算子骨架在宿主、逐行编组、`pebble compile` CLI 与 receipt 集成在 ch25、机器码为派生工件（被审哈希对象仍是 canonical MLIR 文本）。
+- 诚实边界（ch22+ 搬空）：表达式子集同 ch19、算子骨架在宿主、逐行编组、`pebble compile` CLI 与 receipt 集成在 ch26、机器码为派生工件（被审哈希对象仍是 canonical MLIR 文本）。
+
+### 7.9 join 硬化与 native HashJoin（2026-12-14，教程第 21 章）
+
+**join 在三条执行路径上都可信了**（join 差分 10 用例 + DAG 回归 2 + 端到端三方对拍全绿）：
+
+- **前置 bug 修复**：物理计划 id 退化——`physical_walk` 在递归子节点**之前**取 `physical_id = ops.len()`，线性链上所有算子 id/input/root 全是 0（探针实证），执行器只靠 push 顺序硬撑。修复为「子节点 emit 之后取 id」，`physical_dag.rs` 钉住不变量（id 唯一=下标、输入指向更早算子、root 是终端、join 子树不相交）。
+- **骨架 DAG 化**：从「单状态顺序线程」改为「`results[id]` 按 id 索引 + `take_result` 取走」，数据源从单个 CSV 改为 `HashMap<locator, csv>`；单源便捷入口保留但诚实检查（多源时报错不静默取第一个）。AOT 的 `run_plan` 走单源入口（多源 join 在 AOT 侧未支持，诚实标注）。
+- **HashJoin**：语义对齐 DuckDB `INNER JOIN … ON`（`on` 为 `true` 才保留行对）。两级实现——顶层合取项的 `Field(l)==Field(r)` 提取为哈希键（build 右表/probe 左表），候选行对**合并后全谓词复核**；null 键永不匹配；提取不到时诚实退化为嵌套循环（正确性不依赖提取）。
+- **四个语义分叉**（前两个是真 bug，此前无测试覆盖所以一路绿）：
+  1. native CSV 把空单元读成 `Str("")`、DuckDB 读成 NULL → 可空字符串列的 null 语义分叉，**join 的 null 键竟匹配 null 键**。修复：`parse_csv` 记录引号标记，未加引号的空单元 = NULL，`""` = 空串。
+  2. `Project` 只按 fid 拷贝不求值投影表达式 → 带 `as` 别名的投影（语义层分配新 id）静默变 NULL。修复：投影求值 `expr` 写入 `output`。
+  3. `select` 同时取 `a.id` 和 `b.id` 被 SCH-003 拒绝——正确行为，测试改用别名。
+  4. 物理计划 id 退化（见上）。
+- 诚实边界：只有 inner join；等值键提取只认顶层合取项的直接形式；join 输出顺序未定义（与 SQL 一致，测试靠 sort 对齐）；聚合状态机仍在宿主。
