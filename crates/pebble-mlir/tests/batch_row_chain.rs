@@ -46,6 +46,7 @@ fn demo_chain() -> RowChain {
         filter: Some(bin(BinOp::Gt, field(0, Type::I64), int(5), Type::Bool)),
         extends: vec![(2, bin(BinOp::Mul, field(0, Type::I64), int(2), Type::I64))],
         projections: Some(vec![(0, field(0, Type::I64)), (2, field(2, Type::I64))]),
+        sort_keys: vec![],
     }
 }
 
@@ -106,6 +107,7 @@ fn batch_without_filter() {
         filter: None,
         extends: vec![(1, bin(BinOp::Add, field(0, Type::I64), int(10), Type::I64))],
         projections: None, // 保留输入列 + 绑定列
+        sort_keys: vec![],
     };
     let f = BatchFn::compile(&chain).expect("编译");
     assert_eq!(f.ncols_out(), 2, "输出 = 输入列 + 绑定列");

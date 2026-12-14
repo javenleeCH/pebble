@@ -50,18 +50,21 @@ pub fn pack_rows(rows: &[Row], fids: &[u32]) -> Result<Vec<i128>, String> {
 }
 
 /// 列缓冲 → 行（行主序）。
+///
+/// `row_width` 是**缓冲的实际行宽**（可能大于 `fids.len()`——ch29 的排序键列
+/// 接在业务列之后）。偏移按 `row_width` 算，`fids`/`types` 只描述要取的前几列。
 pub fn unpack_rows(
     buf: &[i128],
     n_rows: usize,
     fids: &[u32],
     types: &[BaseType],
+    row_width: usize,
 ) -> Result<Vec<Row>, String> {
-    let ncols = fids.len();
     let mut rows = Vec::with_capacity(n_rows);
     for r in 0..n_rows {
         let mut row = Row::new();
         for (c, fid) in fids.iter().enumerate() {
-            let idx = r * ncols + c;
+            let idx = r * row_width + c;
             let packed = *buf
                 .get(idx)
                 .ok_or_else(|| format!("批输出缓冲越界：行 {r} 列 {c}"))?;

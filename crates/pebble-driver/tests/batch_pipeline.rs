@@ -74,27 +74,80 @@ const CSV: &str = "id,amount,flag\n\
 4,250,false\n\
 5,120,true\n";
 
-const PROGRAM: &str = r#"Table("{CSV}") as t
+/// 链后接 sort：ch29 起**命中批函数**——排序键在 IR 里内联计算（输出缓冲末尾列），
+/// 排序内核在宿主（IR 回调 Rust 不可行，ch28 探针证伪）。
+#[test]
+fn chain_followed_by_sort_hits_batch_with_host_sort() {
+    set_repo_cwd();
+    let program = r#"Table("{CSV}") as t
   .filter(t.amount > 100)
-  .extend({ doubled = t.amount * 2, label = t.flag })
-  .select(t.id, doubled, label)
-  .sort(t.id)
+  .extend({ doubled = t.amount * 2 })
+  .select(t.id, doubled)
+  .sort(doubled desc)
   .collect()
 "#;
-
-/// 链后还有 sort → 不该命中批函数（链后必须是终端）。
-#[test]
-fn chain_followed_by_sort_falls_back() {
-    set_repo_cwd();
-    let Some(plan_and_sources) = build("fallback", PROGRAM) else {
+    let Some((plan, sources)) = build("sort-after-chain", program) else {
         return;
     };
-    let (plan, sources) = plan_and_sources;
-    let hit = pebble_mlir::try_execute_batch(&plan, &sources);
-    assert!(
-        hit.is_none(),
-        "链后有 sort（屏障算子）时必须回退行式，不能命中批函数"
+    let hit = pebble_mlir::try_execute_batch(&plan, &sources)
+        .expect("ch29：链后接 sort 必须命中批函数（键在 IR、排序在宿主）");
+    let result = hit.expect("批函数执行成功");
+    // amount > 100：150、250、120 → doubled 300、500、240；desc → 500、300、240
+    // fid 由语义层分配——按列名取，不猜
+    let id_fid = result
+        .columns
+        .iter()
+        .find(|(_, n)| n == "id")
+        .map(|(f, _)| *f)
+        .expect("应有 id 列");
+    let ids: Vec<i64> = result
+        .rows
+        .iter()
+        .filter_map(|r| match r.get(&id_fid) {
+            Some(pebble_mlir::Value::I64(v)) => Some(*v),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        vec![4, 2, 5],
+        "按 doubled 降序：id 4(500)、2(300)、5(240)"
     );
+}
+
+/// take 在 sort 之后：先排序再截断（顺序不能反）。
+#[test]
+fn take_after_sort_keeps_the_order() {
+    set_repo_cwd();
+    let program = r#"Table("{CSV}") as t
+  .filter(t.amount > 100)
+  .select(t.id, t.amount)
+  .sort(amount desc)
+  .take(2)
+  .collect()
+"#;
+    let Some((plan, sources)) = build("take-after-sort", program) else {
+        return;
+    };
+    let result = pebble_mlir::try_execute_batch(&plan, &sources)
+        .expect("链 → sort → take 必须命中")
+        .expect("执行成功");
+    // fid 由语义层分配——按列名取，不猜
+    let id_fid = result
+        .columns
+        .iter()
+        .find(|(_, n)| n == "id")
+        .map(|(f, _)| *f)
+        .expect("应有 id 列");
+    let ids: Vec<i64> = result
+        .rows
+        .iter()
+        .filter_map(|r| match r.get(&id_fid) {
+            Some(pebble_mlir::Value::I64(v)) => Some(*v),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, vec![4, 2], "最大的两行：250、150");
 }
 
 /// filter + extend + select 直接接终端 → 命中批函数，且结果与三方一致。

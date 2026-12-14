@@ -586,6 +586,17 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
                         ),
                     }
                 }
+                CanonicalTerminalOptions::Print => {
+                    // ch29：print 是受控终端效应——真落 stdout（CSV 文本，含表头），
+                    // 与 write 同一套渲染规则。摘要同时保留（回执里要有证据）。
+                    let csv = pebble_runtime::render_csv_duckdb(&native);
+                    print!("{csv}");
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                    (
+                        ExecutionStatus::Ok,
+                        Some(format!("print → stdout（{} 行）", native.rows.len())),
+                    )
+                }
                 _ => {
                     // 渲染输出（与 DuckDB 路径类似：行数 + 前几行）。
                     // ch25：行渲染走 CSV 规则——DuckDB 路径的摘要来自 `duckdb -csv`

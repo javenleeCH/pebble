@@ -271,28 +271,42 @@ pub fn execute_plan_jit_sources(
 
 // ---------- ch27：行级链走批函数 ----------
 
-/// 识别「Scan → filter/extend/select 链 → 终端」并整段交给批函数。
+/// 识别「Scan → filter/extend/select 链 → (sort →)? (take →)? 终端」并交给批函数。
 ///
 /// 命中则返回批函数的结果（链内行循环在机器码里）；不命中（链里有字符串、
-/// 链后还有 sort/distinct/join/agg、形状不匹配）则返回 `None`，调用方回退行式。
+/// 链后还有 distinct/join/agg、形状不匹配）则返回 `None`，调用方回退行式。
 ///
-/// **诚实边界**：本轮只覆盖「链后直接是终端」的形状——链后还有屏障算子时，
-/// 批函数的输出要重新喂回骨架（要裁剪计划），留待后续。
+/// ch29：链后可以接 **sort 与 take**——排序键在 IR 里内联计算（作为输出缓冲的
+/// 末尾列），**排序内核在宿主**（IR 回调 Rust 不可行，ch28 探针证伪）。
+/// distinct / join / agg 仍回退行式。
 pub fn try_execute_batch(
     plan: &PhysicalPlan,
     sources: &HashMap<String, String>,
 ) -> Option<Result<NativeResult, String>> {
-    use pebble_hir::{PhysicalOperator, TransformKind};
-    let _ = TransformKind::Distinct; // 仅提示依赖
+    use pebble_hir::PhysicalOperator;
 
-    // 1. 找根与它的输入链
+    // 1. 找根与它的输入链（终端前可以有一层 take 与一层 sort）
     let root = plan.operators.get(plan.root as usize)?;
-    let terminal_input = match root {
+    let mut terminal_input = match root {
         PhysicalOperator::Collect { input, .. }
         | PhysicalOperator::Print { input, .. }
         | PhysicalOperator::Write { input, .. } => *input,
-        _ => return None, // 终端形状不对（sort/take 等）
+        _ => return None,
     };
+    let mut take_n: Option<i64> = None;
+    if let Some(PhysicalOperator::Limit { input, n, .. }) =
+        plan.operators.get(terminal_input as usize)
+    {
+        take_n = Some(*n);
+        terminal_input = *input;
+    }
+    let mut sort_keys: Vec<(pebble_hir::THirExpr, bool)> = Vec::new();
+    if let Some(PhysicalOperator::Sort { input, keys, .. }) =
+        plan.operators.get(terminal_input as usize)
+    {
+        sort_keys = keys.clone();
+        terminal_input = *input;
+    }
 
     // 2. 向上收集行级链：Project / VectorExtend / VectorFilter
     let mut chain_ops: Vec<usize> = Vec::new();
@@ -348,6 +362,7 @@ pub fn try_execute_batch(
         filter,
         extends,
         projections,
+        sort_keys,
     };
 
     // 4. 字符串列不进批函数 → 回退行式
@@ -380,21 +395,81 @@ pub fn try_execute_batch(
         Err(e) => return Some(Err(e)),
     };
 
-    // 7. 列缓冲 → 行（输出列的类型：投影/绑定的静态类型）
+    // 7. 列缓冲 → 行。
+    // 输出列的类型取自**表达式**的静态类型（ch28 的教训：extend/投影分配的
+    // 新 fid 不在 schema 里，按 schema 取会 fallback 成 i64——f64/bool 会被
+    // 解成位模式/0-1）。
     let out_fids = f.out_fids().to_vec();
-    let out_types: Vec<pebble_runtime::aot::BaseType> = out_fids
-        .iter()
-        .map(|fid| {
-            field_types
-                .get(fid)
-                .copied()
-                .unwrap_or(pebble_runtime::aot::BaseType::I64)
-        })
-        .collect();
-    let rows = match pebble_runtime::batch::unpack_rows(&out_buf, n_out, &out_fids, &out_types) {
+    let out_types: Vec<pebble_runtime::aot::BaseType> = match &chain.projections {
+        Some(ps) => ps
+            .iter()
+            .map(|(_, e)| crate::jit_expr::base_type(crate::jit_expr::expr_ty(e)))
+            .collect(),
+        None => {
+            let mut v: Vec<pebble_runtime::aot::BaseType> = chain
+                .in_fids
+                .iter()
+                .map(|fid| {
+                    field_types
+                        .get(fid)
+                        .copied()
+                        .unwrap_or(pebble_runtime::aot::BaseType::I64)
+                })
+                .collect();
+            for (_, e) in &chain.extends {
+                v.push(crate::jit_expr::base_type(crate::jit_expr::expr_ty(e)));
+            }
+            v
+        }
+    };
+    let mut rows = match pebble_runtime::batch::unpack_rows(
+        &out_buf,
+        n_out,
+        &out_fids,
+        &out_types,
+        f.ncols_out(),
+    ) {
         Ok(r) => r,
         Err(e) => return Some(Err(e)),
     };
+
+    // 8. ch29：排序键列在输出缓冲末尾——按它排序（内核在宿主）。
+    // 语义与 exec.rs 的 Sort 一致：逐键比较、nulls last、desc 反转、**稳定**。
+    let n_business = f.ncols_business();
+    if f.n_sort_keys() > 0 {
+        let mut keyed: Vec<(Vec<Value>, Row)> = Vec::with_capacity(n_out);
+        for (r, row) in rows.into_iter().enumerate() {
+            let mut keys = Vec::with_capacity(f.n_sort_keys());
+            for k in 0..f.n_sort_keys() {
+                let idx = r * f.ncols_out() + n_business + k;
+                let packed = *out_buf.get(idx).unwrap_or(&0);
+                match pebble_runtime::batch::unpack_cell(packed, f.sort_key_types()[k]) {
+                    Ok(v) => keys.push(v),
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+            keyed.push((keys, row));
+        }
+        let desc_flags: Vec<bool> = chain.sort_keys.iter().map(|(_, d)| *d).collect();
+        keyed.sort_by(|a, b| {
+            for (i, (ka, kb)) in a.0.iter().zip(b.0.iter()).enumerate() {
+                let mut cmp = sort_compare(ka, kb);
+                if desc_flags.get(i).copied().unwrap_or(false) {
+                    cmp = cmp.reverse();
+                }
+                if cmp != std::cmp::Ordering::Equal {
+                    return cmp;
+                }
+            }
+            std::cmp::Ordering::Equal
+        });
+        rows = keyed.into_iter().map(|(_, r)| r).collect();
+    }
+
+    // 9. take：截断（与 exec.rs 的 Limit 一致：负数按 0）
+    if let Some(n) = take_n {
+        rows.truncate(n.max(0) as usize);
+    }
 
     // 8. 列信息：输出列名取自链末算子的输出
     let columns: Vec<(u32, String)> = out_fids
@@ -429,4 +504,20 @@ pub fn try_execute_batch(
         .collect();
 
     Some(Ok(NativeResult { rows, columns }))
+}
+
+/// ch29：排序比较——与 `exec::compare_values` 同一语义（null 最大 = nulls last）。
+fn sort_compare(a: &Value, b: &Value) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (Value::Null, Value::Null) => Ordering::Equal,
+        (Value::Null, _) => Ordering::Greater,
+        (_, Value::Null) => Ordering::Less,
+        (Value::I64(x), Value::I64(y)) => x.cmp(y),
+        (Value::F64(x), Value::F64(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+        (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+        (Value::Str(x), Value::Str(y)) => x.cmp(y),
+        // 跨类型（批函数里不应出现）：稳定排序、不 panic
+        (x, y) => format!("{x:?}").cmp(&format!("{y:?}")),
+    }
 }

@@ -47,13 +47,13 @@
 | [第 26 章](ch26-表达式全集IR编码.md) | 表达式全集 IR 编码：i64 算术、f64、if、cast 全进机器码（搬空 ch19 诚实边界） | `pebble-mlir/src/jit_expr.rs`、`pebble-runtime/src/aot.rs` | 见 git log |
 | [第 27 章](ch27-行级算子进IR.md) | 行级算子进 IR：filter/extend/select 变 `scf.for` 批函数 + 列缓冲 ABI | `pebble-mlir/src/batch.rs`、`pebble-runtime/src/batch.rs` | 见 git log |
 | [第 28 章](ch28-聚合状态机进IR.md) | 聚合状态机进 IR：开放寻址哈希表与累加全在机器码 | `pebble-mlir/src/agg.rs`、`pebble-mlir/src/jit_engine.rs` | 见 git log |
+| [第 29 章](ch29-sort-take与print.md) | sort/take 接入批函数（键在 IR、排序在宿主）与 print 落 stdout | `pebble-mlir/src/batch.rs`、`pebble-driver/tests/batch_pipeline.rs` | 见 git log |
 | [附录 A](appendix-ci-发布门禁.md) | CI 与发布门禁：把纪律变成机器 | `.github/workflows/*`、`docs_gate.rs` | 见 git log |
 
 > M0 的实现以单个大提交 `3bccd59` 收口（教训：教程驱动应当「每章一 commit」）。从第 8 章起严格执行：一章一个 commit，读者 checkout 到该章的提交就能复现本章内容。
 
 ## 后续章节规划（实现一章、写一章）
 
-- 第 29 章：sort/take 与输出格式化；排序内核先走 runtime 调用（诚实标注）
 - 第 30 章：`pebble compile` 命令与证据链收口——compile.json、exe 内嵌计划哈希、`run --backend aot`、receipt 记 `aot`
 
 > 排序说明：codegen 融合（第 10 章）原本排在 `having/cast` 之后，提前是因为它修的是已发布后端的一个真实限制，

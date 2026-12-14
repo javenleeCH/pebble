@@ -45,6 +45,9 @@ pub struct RowChain {
     pub extends: Vec<(u32, THirExpr)>,
     /// 投影（None = 保留输入列 + 绑定列）
     pub projections: Option<Vec<(u32, THirExpr)>>,
+    /// ch29：排序键（表达式, desc）——输出列**末尾追加**，宿主据此排序。
+    /// 键在 IR 里内联计算（与业务列同批），排序内核在宿主（IR 回调 Rust 不可行）。
+    pub sort_keys: Vec<(THirExpr, bool)>,
 }
 
 /// 批函数的代码生成产物。
@@ -56,8 +59,10 @@ pub struct BatchCode {
     /// 输入/输出列数（编组缓冲用）
     pub ncols_in: usize,
     pub ncols_out: usize,
-    /// 输出列的 field id 顺序
+    /// 输出列的 field id 顺序（业务列，不含排序键列）
     pub out_fids: Vec<u32>,
+    /// 排序键列数（输出缓冲末尾追加；宿主解码后排序）
+    pub n_sort_keys: usize,
 }
 
 /// 链里是否出现字符串（字符串列不进批函数）。
@@ -134,7 +139,11 @@ pub fn codegen_batch(chain: &RowChain) -> Result<BatchCode, String> {
     for e in out_cols.iter().filter_map(|(_, e)| e.as_ref()) {
         push_fields(e, &mut referenced);
     }
-    let ncols_out = out_cols.len();
+    // ch29：排序键也引用输入列——同样要预加载
+    for (e, _) in &chain.sort_keys {
+        push_fields(e, &mut referenced);
+    }
+    let ncols_out = out_cols.len() + chain.sort_keys.len();
 
     // 函数参数：in, n_in, ncols_in, out
     let p_in = cg.param("i64", ParamKind::FieldPacked(0)); // 编组时按固定顺序覆盖
@@ -316,6 +325,33 @@ pub fn codegen_batch(chain: &RowChain) -> Result<BatchCode, String> {
         cg.lines
             .push(format!("        llvm.store {v}, {ptr} : i128, !llvm.ptr"));
     }
+    // ch29：排序键列（接在业务列之后）——键在 IR 里算，宿主据此排序
+    for (ki, (e, _desc)) in chain.sort_keys.iter().enumerate() {
+        let col = out_cols.len() + ki;
+        let v = match e {
+            THirExpr::Field { field, .. } => match ext_params.get(field) {
+                Some(FieldParam::Packed(p)) => p.clone(),
+                _ => gen_expr(&mut cg, e, &ext_params)?,
+            },
+            _ => gen_expr(&mut cg, e, &ext_params)?,
+        };
+        let col_c = cg.ssa();
+        cg.lines
+            .push(format!("        {col_c} = arith.constant {col} : i64"));
+        let off = cg.ssa();
+        cg.lines
+            .push(format!("        {off} = arith.muli {col_c}, {c16} : i64"));
+        let addr = cg.ssa();
+        cg.lines.push(format!(
+            "        {addr} = arith.addi {out_addr}, {off} : i64"
+        ));
+        let ptr = cg.ssa();
+        cg.lines.push(format!(
+            "        {ptr} = llvm.inttoptr {addr} : i64 to !llvm.ptr"
+        ));
+        cg.lines
+            .push(format!("        llvm.store {v}, {ptr} : i128, !llvm.ptr"));
+    }
     let o_next = cg.ssa();
     cg.lines
         .push(format!("        {o_next} = arith.addi {o}, {c1} : i64"));
@@ -352,6 +388,7 @@ pub fn codegen_batch(chain: &RowChain) -> Result<BatchCode, String> {
         ncols_in,
         ncols_out,
         out_fids: out_cols.iter().map(|(f, _)| *f).collect(),
+        n_sort_keys: chain.sort_keys.len(),
     })
 }
 
@@ -371,6 +408,10 @@ pub struct BatchFn {
     ncols_in: usize,
     ncols_out: usize,
     out_fids: Vec<u32>,
+    /// ch29：排序键列数（输出缓冲末尾）
+    n_sort_keys: usize,
+    /// 排序键的静态类型（宿主解码用）
+    sort_key_types: Vec<BaseType>,
 }
 
 impl BatchFn {
@@ -382,6 +423,11 @@ impl BatchFn {
             melior::ExecutionEngine::new(module, 2, &[], false, false)
                 .map_err(|e| format!("批函数 ExecutionEngine 创建失败: {e:?}"))
         })?;
+        let sort_key_types = chain
+            .sort_keys
+            .iter()
+            .map(|(e, _)| base_type(expr_ty(e)))
+            .collect();
         Ok(Self {
             engine,
             params: code.params,
@@ -389,6 +435,8 @@ impl BatchFn {
             ncols_in: code.ncols_in,
             ncols_out: code.ncols_out,
             out_fids: code.out_fids,
+            n_sort_keys: code.n_sort_keys,
+            sort_key_types,
         })
     }
 
@@ -396,8 +444,22 @@ impl BatchFn {
         self.ncols_in
     }
 
+    /// 输出缓冲的总列数（业务列 + 排序键列）。
     pub fn ncols_out(&self) -> usize {
         self.ncols_out
+    }
+
+    /// 业务列数（不含排序键列）。
+    pub fn ncols_business(&self) -> usize {
+        self.ncols_out - self.n_sort_keys
+    }
+
+    pub fn n_sort_keys(&self) -> usize {
+        self.n_sort_keys
+    }
+
+    pub fn sort_key_types(&self) -> &[BaseType] {
+        &self.sort_key_types
     }
 
     pub fn out_fids(&self) -> &[u32] {
