@@ -453,3 +453,14 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 - **if / cast**：if 是纯表达式，两支都求值后 `arith.select`（条件仅 true 走 then，false 与 null 走 else）；cast 的 i64→f64 用 `arith.sitofp`，f64→i64 用 **`math.roundeven`**（arith 没有这个 op）+ 值域检查（越界 → null，`arith.fptosi` 对越界是 UB，所以先 select 到 0）。
 - **一个顺序陷阱**：f64 分支最初放在 i64 算术分支**之后**——f64 的 Mul/Div/Sub/Add 全被 i64 分支截走，**位模式被当整数相乘**（1.5*10 的位模式相乘溢出 → null）。测试当场抓到（`fmul` 全 NULL、值乱成 `5e-324`）。教训：**两种类型共用同一 ABI 表示时，判别必须最先做**，否则「按表示解释」会静默算错。
 - 仍不在子集里：字符串结果（packed 装不下 ptr+len）、string ↔ 数字的 cast（需运行时解析）、聚合调用（骨架在宿主）。遇到即提前拒绝并给清晰错误（ch24/ch25 的教训）。
+
+### 7.15 行级算子进 IR：批函数与列缓冲 ABI（2026-12-14，教程第 27 章）
+
+**ch19 立的边界「表达式编译、算子控制流在宿主」往前推了一格**——行循环本身进 IR（`scf.for`）：
+
+- **批函数**：`filter → extend → select` 的行级链编译成一个函数，一次调用处理整批行。ABI：`@pebble_batch(%in, %n_in, %ncols, %out) -> i64`，输入/输出都是 packed i128 **行主序**列缓冲。循环体 = 加载被引用列 → 谓词（内联 ch26 的 `gen_expr`）→ `scf.if` 内求 extend 绑定与输出列并写 `out[o * n_out + col]`。
+- **列缓冲编组在 runtime**（`pebble-runtime/src/batch.rs`），packed 编码与 `aot::pack_value` 同一约定——JIT 与 AOT 共用一份（ch19 的教训：编组有两份，差分就保不住 ABI 一致性）。
+- **三个探针换来的事实**（不看就一定会踩）：① **`convert-to-llvm` 不降级 `scf`**——必须先跑 `convert-scf-to-cf`，否则留下 `unrealized_conversion_cast`，ExecutionEngine 创建失败（ch19 的纯 arith IR 一直用不上这条）；② `scf.for` 的归纳变量是 `index`；③ `invoke_packed` 的参数是「指向参数值的指针」——`%in: i64` 期望数据地址的整数值，传 `Vec` 结构体地址会访问违例。
+- **命中与回退**（`try_execute_batch`）：链后直接是终端 → 走批函数；链后还有屏障算子（sort/distinct/join/agg）、链里有字符串列、没有行级链 → **回退行式**。回退不报错，所以测试显式断言「该命中时命中、该回退时回退」。
+- **生成顺序的坑**：`gen_expr` 直接 push 到 `cg.lines`，`scf.if` 的开头必须在生成内容**之前**发出。
+- 诚实边界：只覆盖「链后直接是终端」的形状；字符串列不进批函数；sort/distinct/join/aggregate 仍在宿主；**本轮不是性能优化**——省掉的是每行一次的 FFI 调用与编组，没有做真向量化（列主序 + SIMD 是下一步）。

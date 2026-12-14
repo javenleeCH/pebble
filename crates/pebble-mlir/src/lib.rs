@@ -25,6 +25,8 @@ pub use pebble_runtime::exec;
 
 #[cfg(feature = "mlir-jit")]
 pub mod aot_compile;
+#[cfg(feature = "mlir-jit")]
+pub mod batch;
 pub mod jit;
 #[cfg(feature = "mlir-jit")]
 pub mod jit_engine;
@@ -32,7 +34,7 @@ pub mod jit_engine;
 pub mod jit_expr;
 
 #[cfg(feature = "mlir-jit")]
-pub use jit_engine::{JitEngine, execute_plan_jit, execute_plan_jit_sources};
+pub use jit_engine::{JitEngine, execute_plan_jit, execute_plan_jit_sources, try_execute_batch};
 pub use pebble_runtime::{EvalError, Row, Value, eval_expr};
 pub use pebble_runtime::{
     ExprEngine, InterpreterEngine, NativeResult, execute_plan, execute_plan_sources,

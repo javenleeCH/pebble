@@ -85,8 +85,6 @@ fn m0_filter_predicate_row_by_row() {
 
     let hir = m0_pipeline_hir();
     let plan = lower_to_physical(&hir);
-    let csv = std::fs::read_to_string(repo().join("tests").join("data").join("orders.csv"))
-        .expect("读取数据");
 
     let pred: &THirExpr = plan
         .operators

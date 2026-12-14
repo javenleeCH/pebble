@@ -534,7 +534,15 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
     let plan = pebble_hir::lower_to_physical(&hir);
     let result = if jit {
         #[cfg(feature = "mlir-jit")]
-        let r = pebble_mlir::execute_plan_jit_sources(&plan, &sources);
+        let r = {
+            // ch27：行级链（filter/extend/select）优先走**批函数**——
+            // 行循环在机器码里（scf.for），宿主只做 CSV 解码与缓冲区分配。
+            // 形状不匹配（链里有字符串、链后还有屏障算子）时回退行式。
+            match pebble_mlir::try_execute_batch(&plan, &sources) {
+                Some(batch_result) => batch_result,
+                None => pebble_mlir::execute_plan_jit_sources(&plan, &sources),
+            }
+        };
         #[cfg(not(feature = "mlir-jit"))]
         let r: Result<pebble_mlir::NativeResult, String> =
             Err("此 pebble 二进制未启用 mlir-jit feature——重新构建：\

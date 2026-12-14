@@ -58,9 +58,9 @@ pub struct NativeResult {
 pub type Columns = Vec<(u32, String)>;
 
 /// CSV 读取结果：行集合 + (FieldId, 列名) 列表。
-struct CsvData {
-    rows: Vec<Row>,
-    columns: Vec<(u32, String)>,
+pub struct CsvData {
+    pub rows: Vec<Row>,
+    pub columns: Vec<(u32, String)>,
 }
 
 /// RFC 4180 兼容的 CSV 解析（ch25 重写为状态机）。
@@ -159,6 +159,10 @@ fn parse_csv(text: &str) -> Vec<Vec<(String, bool)>> {
 ///
 /// null 规则（与 DuckDB CSV 默认对齐）：**未加引号的空单元 = NULL**；
 /// 加引号的空串 `""` = 空字符串（不是 null）。
+pub fn read_csv_public(text: &str, field_ids: &[u32], schema: &pebble_hir::Schema) -> CsvData {
+    read_csv(text, field_ids, schema)
+}
+
 fn read_csv(text: &str, field_ids: &[u32], schema: &pebble_hir::Schema) -> CsvData {
     let records = parse_csv(text);
     if records.is_empty() {

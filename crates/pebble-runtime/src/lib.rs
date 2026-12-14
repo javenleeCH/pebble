@@ -17,6 +17,7 @@
 //! 编组有两份，差分就保不住 ABI 一致性）。
 
 pub mod aot;
+pub mod batch;
 pub mod csv_out;
 pub mod eval;
 pub mod exec;

@@ -47,7 +47,7 @@ use std::collections::HashMap;
 // ParamKind/BaseType 与编组实现都在 pebble_runtime::aot——JIT 与 AOT 共一份
 // （编组出过真 bug：i64 as u128 符号扩展；两份实现 = 差分保不住 ABI 一致性）。
 
-enum FieldParam {
+pub(crate) enum FieldParam {
     Packed(String),
     Str(String, String),
 }
@@ -64,17 +64,17 @@ pub struct JitExpr {
 
 // ---------- 代码生成状态 ----------
 
-struct Cg {
-    lines: Vec<String>,
-    next_ssa: usize,
-    next_param: usize,
-    params_mlir: Vec<String>,
-    params_kind: Vec<ParamKind>,
-    string_literals: Vec<String>,
+pub(crate) struct Cg {
+    pub(crate) lines: Vec<String>,
+    pub(crate) next_ssa: usize,
+    pub(crate) next_param: usize,
+    pub(crate) params_mlir: Vec<String>,
+    pub(crate) params_kind: Vec<ParamKind>,
+    pub(crate) string_literals: Vec<String>,
 }
 
 impl Cg {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             lines: vec![
                 "    %c0 = arith.constant 0 : i64".into(),
@@ -106,14 +106,14 @@ impl Cg {
     }
 
     /// 分配一个 SSA 值名
-    fn ssa(&mut self) -> String {
+    pub(crate) fn ssa(&mut self) -> String {
         let n = self.next_ssa;
         self.next_ssa += 1;
         format!("%t{n}")
     }
 
     /// 分配一个函数参数（带类型标注），登记编组方式
-    fn param(&mut self, mlir_ty: &str, kind: ParamKind) -> String {
+    pub(crate) fn param(&mut self, mlir_ty: &str, kind: ParamKind) -> String {
         let p = self.next_param;
         self.next_param += 1;
         self.params_mlir.push(format!("%p{p}: {mlir_ty}"));
@@ -123,7 +123,7 @@ impl Cg {
 
     /// 生成一个 i1 → 0/1 的 i64 SSA（MLIR 的零扩展叫 extui——zexti 是 LLVM IR 的名字，
     /// 这个坑 ch18 踩过一次，ch19 又踩一次）
-    fn bool_to_i64(&mut self, cond: &str) -> String {
+    pub(crate) fn bool_to_i64(&mut self, cond: &str) -> String {
         let z = self.ssa();
         self.lines
             .push(format!("    {z} = arith.extui {cond} : i1 to i64"));
@@ -135,7 +135,7 @@ impl Cg {
     /// ch25：入参若是字符串节点的 `ptr|len` 标记，说明调用方没处理字符串——
     /// 继续生成会得到非法 IR（`arith.shrui %p0|%p1`），报错是一大段内部文本。
     /// 这里直接 panic-free 地报错：标记泄漏必须是清晰的一行消息。
-    fn unpack(&mut self, packed: &str) -> Result<(String, String), String> {
+    pub(crate) fn unpack(&mut self, packed: &str) -> Result<(String, String), String> {
         if packed.contains('|') {
             return Err("JIT 引擎：字符串节点（ptr|len）被当作 packed 值使用——\
                  字符串只支持 Eq(str,str) 比较与 is_null（ch25）"
@@ -154,7 +154,7 @@ impl Cg {
     }
 
     /// (flag: i64, val: i64) → packed i128。**值零扩展**——高位只属于标志。
-    fn pack(&mut self, flag: &str, val: &str) -> String {
+    pub(crate) fn pack(&mut self, flag: &str, val: &str) -> String {
         let fw = self.ssa();
         self.lines
             .push(format!("    {fw} = arith.extui {flag} : i64 to i128"));
@@ -170,7 +170,7 @@ impl Cg {
         p
     }
 
-    fn select_i64(&mut self, cond: &str, t: &str, f: &str) -> String {
+    pub(crate) fn select_i64(&mut self, cond: &str, t: &str, f: &str) -> String {
         let s = self.ssa();
         self.lines
             .push(format!("    {s} = arith.select {cond}, {t}, {f} : i64"));
@@ -179,7 +179,7 @@ impl Cg {
 }
 
 /// 表达式引用的字段（去重，保持发现顺序——参数顺序即此顺序）
-fn field_ref(expr: &THirExpr, out: &mut Vec<(u32, Type)>) {
+pub(crate) fn field_ref(expr: &THirExpr, out: &mut Vec<(u32, Type)>) {
     match expr {
         THirExpr::Field { field, ty, .. } => {
             if !out.iter().any(|(f, _)| f == field) {
@@ -215,7 +215,7 @@ fn field_ref(expr: &THirExpr, out: &mut Vec<(u32, Type)>) {
 // 约定：数值/布尔节点返回 packed i128 的 SSA 名；
 // 字符串节点返回 "ptr_ssa|len_ssa"（只在 Eq(str,str) 里消费）。
 
-fn gen_expr(
+pub(crate) fn gen_expr(
     cg: &mut Cg,
     expr: &THirExpr,
     field_params: &HashMap<u32, FieldParam>,
@@ -434,7 +434,7 @@ fn gen_expr(
 }
 
 /// 字符串节点的中间表示："ptr_ssa|len_ssa"
-fn as_str_pair(name: &str) -> Result<(&str, &str), String> {
+pub(crate) fn as_str_pair(name: &str) -> Result<(&str, &str), String> {
     name.split_once('|')
         .ok_or_else(|| "内部错误：字符串节点缺 (ptr,len) 对".into())
 }
@@ -898,7 +898,7 @@ fn gen_f64_binary(
 
 // ---------- 类型辅助 ----------
 
-fn base_type(ty: &Type) -> BaseType {
+pub(crate) fn base_type(ty: &Type) -> BaseType {
     match ty {
         Type::I64 => BaseType::I64,
         Type::F64 => BaseType::F64,
@@ -908,11 +908,11 @@ fn base_type(ty: &Type) -> BaseType {
     }
 }
 
-fn is_str_typed(expr: &THirExpr) -> bool {
+pub(crate) fn is_str_typed(expr: &THirExpr) -> bool {
     matches!(base_type(expr_ty(expr)), BaseType::Str)
 }
 
-fn expr_ty(expr: &THirExpr) -> &Type {
+pub(crate) fn expr_ty(expr: &THirExpr) -> &Type {
     match expr {
         THirExpr::Literal { ty, .. }
         | THirExpr::Field { ty, .. }
@@ -1033,6 +1033,10 @@ pub(crate) fn with_lowered_module<T>(
         return Err(format!("MLIR IR 验证失败:\n{text}"));
     }
     let pass_manager = pass::PassManager::new(&context);
+    // ch27：**scf 必须先降到 cf**——convert-to-llvm 不处理 scf，会留下
+    // unrealized_conversion_cast，ExecutionEngine 创建直接失败（探针实测）。
+    // 表达式函数里没有 scf op 时，这个 pass 空转。
+    pass_manager.add_pass(pass::conversion::create_scf_to_control_flow());
     pass_manager.add_pass(pass::conversion::create_to_llvm());
     pass_manager
         .run(&mut module)

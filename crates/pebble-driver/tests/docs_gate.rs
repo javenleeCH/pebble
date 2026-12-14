@@ -50,6 +50,7 @@ const CHAPTERS: &[&str] = &[
     "ch24-write终端硬化.md",
     "ch25-CSV输入解析硬化.md",
     "ch26-表达式全集IR编码.md",
+    "ch27-行级算子进IR.md",
     "appendix-ci-发布门禁.md",
 ];
 
@@ -185,6 +186,9 @@ fn tutorial_referenced_assets_exist() {
         // ch18：JIT 执行与机器码差分（文件同 ch17 jit.rs，无新增伴随文件）
         // ch19：JIT 接进执行管道
         "crates/pebble-mlir/src/jit_expr.rs",
+        // ch27：行级算子进 IR（批函数 + 列缓冲 ABI）
+        "crates/pebble-mlir/src/batch.rs",
+        "crates/pebble-runtime/src/batch.rs",
         "crates/pebble-mlir/src/jit_engine.rs",
         "crates/pebble-mlir/tests/jit_pipeline.rs",
         // ch20：AOT 骨架——.o 落盘、pebble-runtime、rustc 直驱链接
@@ -208,6 +212,9 @@ fn tutorial_referenced_assets_exist() {
         "crates/pebble-driver/tests/csv_input_diff.rs",
         // ch26：表达式全集 IR 编码
         "crates/pebble-mlir/src/jit_expr.rs",
+        // ch27：行级算子进 IR（批函数 + 列缓冲 ABI）
+        "crates/pebble-mlir/src/batch.rs",
+        "crates/pebble-runtime/src/batch.rs",
         "crates/pebble-driver/tests/differential.rs",
         "crates/pebble-parser/tests/recovery.rs",
         "crates/pebble-driver/tests/diagnostics.rs",

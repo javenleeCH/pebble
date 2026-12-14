@@ -70,3 +70,165 @@ pub fn execute_plan_jit_sources(
 ) -> Result<NativeResult, String> {
     execute_plan_with(&JitEngine::new(), plan, sources)
 }
+
+// ---------- ch27：行级链走批函数 ----------
+
+/// 识别「Scan → filter/extend/select 链 → 终端」并整段交给批函数。
+///
+/// 命中则返回批函数的结果（链内行循环在机器码里）；不命中（链里有字符串、
+/// 链后还有 sort/distinct/join/agg、形状不匹配）则返回 `None`，调用方回退行式。
+///
+/// **诚实边界**：本轮只覆盖「链后直接是终端」的形状——链后还有屏障算子时，
+/// 批函数的输出要重新喂回骨架（要裁剪计划），留待后续。
+pub fn try_execute_batch(
+    plan: &PhysicalPlan,
+    sources: &HashMap<String, String>,
+) -> Option<Result<NativeResult, String>> {
+    use pebble_hir::{PhysicalOperator, TransformKind};
+    let _ = TransformKind::Distinct; // 仅提示依赖
+
+    // 1. 找根与它的输入链
+    let root = plan.operators.get(plan.root as usize)?;
+    let terminal_input = match root {
+        PhysicalOperator::Collect { input, .. }
+        | PhysicalOperator::Print { input, .. }
+        | PhysicalOperator::Write { input, .. } => *input,
+        _ => return None, // 终端形状不对（sort/take 等）
+    };
+
+    // 2. 向上收集行级链：Project / VectorExtend / VectorFilter
+    let mut chain_ops: Vec<usize> = Vec::new();
+    let mut cursor = terminal_input;
+    loop {
+        let op = plan.operators.get(cursor as usize)?;
+        match op {
+            PhysicalOperator::Project { input, .. }
+            | PhysicalOperator::VectorExtend { input, .. }
+            | PhysicalOperator::VectorFilter { input, .. } => {
+                chain_ops.push(cursor as usize);
+                cursor = *input;
+            }
+            PhysicalOperator::Scan { .. } => break,
+            _ => return None, // 链后还有屏障算子（sort/distinct/join/agg）
+        }
+    }
+    if chain_ops.is_empty() {
+        return None; // 没有行级链，交给行式
+    }
+    chain_ops.reverse(); // 从 Scan 往上
+
+    // 3. 构造 RowChain
+    let scan_op = plan.operators.get(cursor as usize)?;
+    let PhysicalOperator::Scan {
+        schema, locator, ..
+    } = scan_op
+    else {
+        return None;
+    };
+    let in_fids: Vec<u32> = schema.fields.iter().map(|f| f.id).collect();
+    let mut filter = None;
+    let mut extends = Vec::new();
+    let mut projections = None;
+    for idx in &chain_ops {
+        match &plan.operators[*idx] {
+            PhysicalOperator::VectorFilter { pred, .. } => filter = Some(pred.clone()),
+            PhysicalOperator::VectorExtend { bindings, .. } => {
+                for (fid, _, e) in bindings {
+                    extends.push((*fid, e.clone()));
+                }
+            }
+            PhysicalOperator::Project {
+                projections: ps, ..
+            } => {
+                projections = Some(ps.iter().map(|(f, _, e)| (*f, e.clone())).collect());
+            }
+            _ => return None,
+        }
+    }
+    let chain = crate::batch::RowChain {
+        in_fids: in_fids.clone(),
+        filter,
+        extends,
+        projections,
+    };
+
+    // 4. 字符串列不进批函数 → 回退行式
+    let field_types: HashMap<u32, pebble_runtime::aot::BaseType> = schema
+        .fields
+        .iter()
+        .map(|f| (f.id, crate::jit_expr::base_type(&f.ty)))
+        .collect();
+    if crate::batch::chain_has_string(&chain, &field_types) {
+        return None;
+    }
+
+    // 5. 读 CSV → 行 → 列缓冲
+    let csv_text = sources.get(locator)?;
+    let csv = pebble_runtime::exec::read_csv_public(csv_text, &in_fids, schema);
+    let n_in = csv.rows.len();
+    let in_buf = match pebble_runtime::batch::pack_rows(&csv.rows, &in_fids) {
+        Ok(b) => b,
+        Err(e) => return Some(Err(e)),
+    };
+
+    // 6. 编译批函数并执行
+    let f = match crate::batch::BatchFn::compile(&chain) {
+        Ok(f) => f,
+        Err(e) => return Some(Err(e)),
+    };
+    let mut out_buf = vec![0i128; n_in * f.ncols_out().max(1)];
+    let n_out = match f.run(&in_buf, n_in, &mut out_buf) {
+        Ok(n) => n,
+        Err(e) => return Some(Err(e)),
+    };
+
+    // 7. 列缓冲 → 行（输出列的类型：投影/绑定的静态类型）
+    let out_fids = f.out_fids().to_vec();
+    let out_types: Vec<pebble_runtime::aot::BaseType> = out_fids
+        .iter()
+        .map(|fid| {
+            field_types
+                .get(fid)
+                .copied()
+                .unwrap_or(pebble_runtime::aot::BaseType::I64)
+        })
+        .collect();
+    let rows = match pebble_runtime::batch::unpack_rows(&out_buf, n_out, &out_fids, &out_types) {
+        Ok(r) => r,
+        Err(e) => return Some(Err(e)),
+    };
+
+    // 8. 列信息：输出列名取自链末算子的输出
+    let columns: Vec<(u32, String)> = out_fids
+        .iter()
+        .map(|fid| {
+            let name = schema
+                .fields
+                .iter()
+                .find(|f| f.id == *fid)
+                .map(|f| f.name.clone())
+                .or_else(|| {
+                    // extend / project 的新字段名
+                    chain_ops
+                        .iter()
+                        .find_map(|idx| match &plan.operators[*idx] {
+                            PhysicalOperator::VectorExtend { bindings, .. } => bindings
+                                .iter()
+                                .find(|(f, _, _)| f == fid)
+                                .map(|(_, n, _)| n.clone()),
+                            PhysicalOperator::Project {
+                                projections: ps, ..
+                            } => ps
+                                .iter()
+                                .find(|(f, _, _)| f == fid)
+                                .map(|(_, n, _)| n.clone()),
+                            _ => None,
+                        })
+                })
+                .unwrap_or_else(|| format!("f{fid}"));
+            (*fid, name)
+        })
+        .collect();
+
+    Some(Ok(NativeResult { rows, columns }))
+}
