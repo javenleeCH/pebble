@@ -537,10 +537,15 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
         let r = {
             // ch27：行级链（filter/extend/select）优先走**批函数**——
             // 行循环在机器码里（scf.for），宿主只做 CSV 解码与缓冲区分配。
-            // 形状不匹配（链里有字符串、链后还有屏障算子）时回退行式。
-            match pebble_mlir::try_execute_batch(&plan, &sources) {
-                Some(batch_result) => batch_result,
-                None => pebble_mlir::execute_plan_jit_sources(&plan, &sources),
+            // ch28：聚合链（filter → HashAggregate）走**聚合批函数**——
+            // 开放寻址探测与累加也在机器码里。
+            // 形状不匹配（字符串列、链后还有屏障算子）时回退行式。
+            match pebble_mlir::try_execute_agg(&plan, &sources) {
+                Some(agg_result) => agg_result,
+                None => match pebble_mlir::try_execute_batch(&plan, &sources) {
+                    Some(batch_result) => batch_result,
+                    None => pebble_mlir::execute_plan_jit_sources(&plan, &sources),
+                },
             }
         };
         #[cfg(not(feature = "mlir-jit"))]

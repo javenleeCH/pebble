@@ -57,6 +57,204 @@ impl ExprEngine for JitEngine {
     }
 }
 
+// ---------- ch28：聚合链走批函数 ----------
+
+/// 识别「Scan → (filter →) HashAggregate → 终端」并整段交给聚合批函数。
+///
+/// 命中则返回批函数的结果；不命中（字符串分组键/参数、链后还有算子、
+/// 形状不匹配）返回 `None`，调用方回退行式。
+pub fn try_execute_agg(
+    plan: &PhysicalPlan,
+    sources: &HashMap<String, String>,
+) -> Option<Result<NativeResult, String>> {
+    use pebble_hir::PhysicalOperator;
+
+    let root = plan.operators.get(plan.root as usize)?;
+    let terminal_input = match root {
+        PhysicalOperator::Collect { input, .. }
+        | PhysicalOperator::Print { input, .. }
+        | PhysicalOperator::Write { input, .. } => *input,
+        _ => return None,
+    };
+
+    // 终端的输入必须是 HashAggregate（链后不能再有算子）
+    let agg_op = plan.operators.get(terminal_input as usize)?;
+    let PhysicalOperator::HashAggregate {
+        input,
+        group_keys,
+        bindings,
+        ..
+    } = agg_op
+    else {
+        return None;
+    };
+
+    // 聚合的输入：可选的一层 filter，再往下必须是 Scan
+    let mut filter = None;
+    let mut cursor = *input;
+    if let Some(PhysicalOperator::VectorFilter {
+        input: i2, pred, ..
+    }) = plan.operators.get(cursor as usize)
+    {
+        filter = Some(pred.clone());
+        cursor = *i2;
+    }
+    let scan_op = plan.operators.get(cursor as usize)?;
+    let PhysicalOperator::Scan {
+        schema, locator, ..
+    } = scan_op
+    else {
+        return None;
+    };
+
+    let in_fids: Vec<u32> = schema.fields.iter().map(|f| f.id).collect();
+    let field_types: HashMap<u32, pebble_runtime::aot::BaseType> = schema
+        .fields
+        .iter()
+        .map(|f| (f.id, crate::jit_expr::base_type(&f.ty)))
+        .collect();
+
+    let chain = crate::agg::AggChain {
+        in_fids: in_fids.clone(),
+        filter,
+        group_keys: group_keys.iter().map(|(f, _, e)| (*f, e.clone())).collect(),
+        aggs: bindings
+            .iter()
+            .map(|(fid, _, call)| (*fid, call.func, call.arg.clone()))
+            .collect(),
+    };
+
+    // 字符串分组键 / 字符串聚合参数 → 回退行式
+    let str_key = chain.group_keys.iter().any(|(f, e)| {
+        matches!(field_types.get(f), Some(pebble_runtime::aot::BaseType::Str))
+            || crate::jit_expr::is_str_typed(e)
+    });
+    let str_arg = chain.aggs.iter().any(|(_, _, a)| {
+        a.as_ref()
+            .map(crate::jit_expr::is_str_typed)
+            .unwrap_or(false)
+    });
+    if str_key || str_arg {
+        return None;
+    }
+
+    // 输入缓冲**只含数值/布尔列**：字符串列不进 packed 缓冲（编组会拒绝）。
+    // 聚合链的表达式只引用数值列（上面已排除字符串键/参数），所以过滤后
+    // 列下标映射自洽——生成器按 `in_fids.position(fid)` 找列。
+    let in_fids: Vec<u32> = in_fids
+        .into_iter()
+        .filter(|f| !matches!(field_types.get(f), Some(pebble_runtime::aot::BaseType::Str)))
+        .collect();
+    let chain = crate::agg::AggChain {
+        in_fids: in_fids.clone(),
+        ..chain
+    };
+
+    // 读 CSV → 列缓冲。
+    // **读**要用完整的 field_ids（保持与 CSV 列一一对应，否则类型错位），
+    // **打包**才用过滤后的数值列。
+    let all_fids: Vec<u32> = schema.fields.iter().map(|f| f.id).collect();
+    let csv_text = sources.get(locator)?;
+    let csv = pebble_runtime::exec::read_csv_public(csv_text, &all_fids, schema);
+    let n_in = csv.rows.len();
+    let in_buf = match pebble_runtime::batch::pack_rows(&csv.rows, &in_fids) {
+        Ok(b) => b,
+        Err(e) => return Some(Err(e)),
+    };
+
+    let f = match crate::agg::AggFn::compile(&chain) {
+        Ok(f) => f,
+        Err(e) => return Some(Err(e)),
+    };
+    let nkeys = f.nkeys().max(1);
+    let naggs = f.naggs();
+    let mut cap = 4usize;
+    while cap < n_in * 2 {
+        cap *= 2;
+    }
+    let mut table = vec![crate::agg::EMPTY_SLOT; cap * nkeys];
+    let mut acc = vec![0i128; cap * naggs * 2];
+    let groups = match f.run(&in_buf, n_in, &mut table, &mut acc) {
+        Ok(g) => g,
+        Err(e) => return Some(Err(e)),
+    };
+
+    // 解码：分组键 + 聚合值
+    let mut rows: Vec<Row> = Vec::with_capacity(groups);
+    for slot in 0..cap {
+        if table[slot * nkeys] == crate::agg::EMPTY_SLOT && !chain.group_keys.is_empty() {
+            continue;
+        }
+        if rows.len() >= groups {
+            break;
+        }
+        let mut row = Row::new();
+        for (k, (fid, key_expr)) in chain.group_keys.iter().enumerate() {
+            let packed = table[slot * nkeys + k];
+            // 分组键的 fid 是聚合算子分配的新 id——类型取自**表达式**的静态类型
+            // （不是 schema 的字段类型：那是源字段的）
+            let ty = crate::jit_expr::base_type(crate::jit_expr::expr_ty(key_expr));
+            match pebble_runtime::batch::unpack_cell(packed, ty) {
+                Ok(v) => {
+                    row.insert(*fid, v);
+                }
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        for (a, (fid, func, _)) in chain.aggs.iter().enumerate() {
+            let v0 = acc[slot * naggs * 2 + a * 2];
+            let v1 = acc[slot * naggs * 2 + a * 2 + 1];
+            let ty = f.agg_types()[a];
+            let v = match decode_agg(*func, v0, v1, ty) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+            row.insert(*fid, v);
+        }
+        rows.push(row);
+    }
+
+    let mut columns: Vec<(u32, String)> =
+        group_keys.iter().map(|(f, n, _)| (*f, n.clone())).collect();
+    columns.extend(bindings.iter().map(|(f, n, _)| (*f, n.clone())));
+
+    Some(Ok(NativeResult { rows, columns }))
+}
+
+/// 累加器 → 值（与解释器语义一致）。
+fn decode_agg(
+    func: pebble_hir::AggFunc,
+    v0: i128,
+    v1: i128,
+    ty: pebble_runtime::aot::BaseType,
+) -> Result<Value, String> {
+    use pebble_hir::AggFunc;
+    let seen = (v1 as i64) & 0xFF;
+    Ok(match func {
+        AggFunc::Count => Value::I64(v0 as i64),
+        AggFunc::Sum | AggFunc::Min | AggFunc::Max => {
+            if seen == 0 {
+                Value::Null // 没见过的值 → null（空集合）
+            } else if seen == 2 {
+                return Err("sum 溢出（IR 侧标记）".into());
+            } else {
+                match ty {
+                    pebble_runtime::aot::BaseType::F64 => Value::F64(f64::from_bits(v0 as u64)),
+                    _ => Value::I64(v0 as i64),
+                }
+            }
+        }
+        AggFunc::Avg => {
+            let count = v1 as i64;
+            if count == 0 {
+                Value::Null
+            } else {
+                Value::F64(f64::from_bits(v0 as u64) / count as f64)
+            }
+        }
+    })
+}
+
 /// MLIR JIT 引擎的入口（ch19）：谓词等真计算走机器码；
 /// 纯字段引用由骨架短路（所有引擎同语义）。
 pub fn execute_plan_jit(plan: &PhysicalPlan, csv_text: &str) -> Result<NativeResult, String> {
