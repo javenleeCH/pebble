@@ -139,13 +139,20 @@ MVP 内置函数为白名单制，用户不可定义函数：
 | `abs(x)` | `i64` | `?i64` | `abs(i64::MIN)` 为 null |
 | `abs(x)` | `f64` | `f64` | 有限输入的绝对值仍为有限值 |
 | `round(x)` | `f64` | `f64` | 四舍五入到最近整数，返回 f64 |
-| `lower(x)` / `upper(x)` | `string` | `string` | Unicode 16.0 默认全大小写映射，无区域特化 |
+| `lower(x)` / `upper(x)` | `string` | `string` | Unicode 16.0 **逐码点简单**大小写映射（`UnicodeData.txt` 字段 13/14），无上下文规则、无区域特化；映射表由 Pebble 内置（`pebble-hir/src/case_map.rs`），两个后端都从它实现 |
 | `trim(x)` | `string` | `string` | 去除两端 Unicode 16.0 White_Space 标量值 |
 | `length(x)` | `string` | `i64` | 返回 Unicode 标量值数量 |
 | `contains(x, y)` | `string, string` | `bool` | 按 Unicode 标量值序列检查字面量子串 |
 | `is_null(x)` | 任意标量 | `bool` | 总判空函数 |
 
 上述函数遇 null 参数均严格传播；含可选参数时返回对应可选类型，但 `is_null` 恒返回 `bool`。round 的 halfway 情形采用 round-to-nearest, ties-to-even；其返回值仍遵守 f64 零值规范化规则。
+
+`lower` / `upper` 的语义边界（2026-12-14 定稿，原为「全映射」）：
+
+- **逐码点、一对一、无上下文**：词尾 sigma 规则不做——`lower("ΣΑΣ")` = `"σασ"`；
+- **无区域特化**：`lower("İ")` = `"i"`（不是土耳其语的 `"ı"`）；
+- **无映射即恒等**：包括 `ß`——UnicodeData 的 `Simple_Uppercase_Mapping` 为空，全映射的 `SS` 只在 `SpecialCasing.txt` 里，本规范不采用；故 `upper("ß")` = `"ß"`；
+- **映射表版本固定为 Unicode 16.0.0**：表由 Pebble 内置，**不随执行引擎或语言运行时自带的 Unicode 表漂移**——否则同一份 manifest 在引擎升级后结果会变，破坏可复现性。DuckDB 侧用 `translate` 宏守卫收敛到该表（宏定义进 canonical 前言，是被审内容）；native 侧直接查表。
 
 ## 4.9 extend 记录字面量
 

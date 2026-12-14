@@ -1995,8 +1995,9 @@ fn const_val(e: &THirExpr) -> Result<ConstVal, Span> {
                 (Round, [ConstVal::Float(a)]) => {
                     ConstVal::Float(cast::norm_zero(a.round_ties_even()))
                 }
-                (Lower, [ConstVal::Str(s)]) => ConstVal::Str(s.to_lowercase()),
-                (Upper, [ConstVal::Str(s)]) => ConstVal::Str(s.to_uppercase()),
+                // 常量折叠必须与运行时同语义：走同一张表（ch22）。
+                (Lower, [ConstVal::Str(s)]) => ConstVal::Str(pebble_hir::case_map::lower(s)),
+                (Upper, [ConstVal::Str(s)]) => ConstVal::Str(pebble_hir::case_map::upper(s)),
                 (Trim, [ConstVal::Str(s)]) => ConstVal::Str(s.trim().to_string()),
                 (Length, [ConstVal::Str(s)]) => ConstVal::Int(s.chars().count() as i64),
                 (Contains, [ConstVal::Str(a), ConstVal::Str(b)]) => {

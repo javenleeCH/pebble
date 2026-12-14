@@ -5,6 +5,7 @@
 //! Span 仅用于诊断；canonical 序列化剔除 Span、注释与别名拼写。
 
 pub mod canonical;
+pub mod case_map;
 pub mod locator;
 pub mod lock;
 pub mod manifest;
@@ -445,7 +446,7 @@ pub struct Hir {
     pub semantics_version: String,
 }
 
-pub const SEMANTICS_VERSION: &str = "pebble-semantics-0.1";
+pub const SEMANTICS_VERSION: &str = "pebble-semantics-0.2";
 
 impl Hir {
     /// 校验 HIR 不变量：终端可达、输入签名、字段身份创建唯一与引用闭合。

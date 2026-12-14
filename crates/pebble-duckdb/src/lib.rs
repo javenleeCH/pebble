@@ -59,10 +59,82 @@ pub fn compile_sql(
         _ => final_select,
     };
     let canonical_sql = format!(
-        "{ARTIFACT_HEADER}\nSET threads TO 1;\nSET memory_limit = '{memory_limit_mb}MB';\n{};\n",
+        "{ARTIFACT_HEADER}\nSET threads TO 1;\nSET memory_limit = '{memory_limit_mb}MB';\n{}{};\n",
+        case_macros(hir),
         statement
     );
     Ok(BackendArtifact::DuckDbSql { canonical_sql })
+}
+
+/// ch22：`lower` / `upper` 的守卫宏定义（**按需**——只有 HIR 用到才生成）。
+///
+/// 宏体 = `translate(s, from, to)`，from/to 是 Unicode 16.0 简单映射表的全部
+/// 非恒等项（lower 1742 条 / upper 同量级）。宏定义进 canonical 前言，因此它
+/// **是被审内容**：审批者看到的 SQL 里写着完整的映射表，而不是一句 `lower(x)`
+/// ——后者的行为随引擎版本漂移，不可知。
+fn case_macros(hir: &Hir) -> String {
+    let mut out = String::new();
+    if uses_builtin(hir, pebble_hir::BuiltinFn::Lower) {
+        let (from, to) = pebble_hir::case_map::lower_translate_args();
+        out.push_str(&format!(
+            "CREATE OR REPLACE MACRO pebble_lower(s) AS translate(s, {}, {});\n",
+            sql_str(&from),
+            sql_str(&to)
+        ));
+    }
+    if uses_builtin(hir, pebble_hir::BuiltinFn::Upper) {
+        let (from, to) = pebble_hir::case_map::upper_translate_args();
+        out.push_str(&format!(
+            "CREATE OR REPLACE MACRO pebble_upper(s) AS translate(s, {}, {});\n",
+            sql_str(&from),
+            sql_str(&to)
+        ));
+    }
+    out
+}
+
+/// HIR 里是否出现了某个内置函数的调用（遍历全部节点的表达式）。
+fn uses_builtin(hir: &Hir, want: pebble_hir::BuiltinFn) -> bool {
+    fn in_expr(e: &pebble_hir::THirExpr, want: pebble_hir::BuiltinFn) -> bool {
+        use pebble_hir::THirExpr::*;
+        match e {
+            Literal { .. } | Field { .. } => false,
+            Binary { left, right, .. } => in_expr(left, want) || in_expr(right, want),
+            Unary { expr, .. } | Cast { expr, .. } => in_expr(expr, want),
+            Call { name, args, .. } => *name == want || args.iter().any(|a| in_expr(a, want)),
+            If {
+                condition,
+                then,
+                else_,
+                ..
+            } => in_expr(condition, want) || in_expr(then, want) || in_expr(else_, want),
+        }
+    }
+    hir.nodes.iter().any(|n| match n {
+        HirNode::Transform { kind, .. } => match kind {
+            pebble_hir::TransformKind::Filter { pred } => in_expr(pred, want),
+            pebble_hir::TransformKind::Extend { bindings } => {
+                bindings.iter().any(|b| in_expr(&b.value, want))
+            }
+            pebble_hir::TransformKind::Select { projections } => {
+                projections.iter().any(|p| in_expr(&p.expr, want))
+            }
+            pebble_hir::TransformKind::Sort { keys } => keys.iter().any(|k| in_expr(&k.expr, want)),
+            pebble_hir::TransformKind::Join { on } => in_expr(on, want),
+            pebble_hir::TransformKind::Distinct | pebble_hir::TransformKind::Take { .. } => false,
+        },
+        HirNode::Aggregate {
+            group_keys,
+            bindings,
+            ..
+        } => {
+            group_keys.iter().any(|k| in_expr(&k.value, want))
+                || bindings
+                    .iter()
+                    .any(|b| b.call.arg.as_ref().is_some_and(|a| in_expr(a, want)))
+        }
+        HirNode::Source { .. } | HirNode::Terminal { .. } => false,
+    })
 }
 
 /// RUN-001 预检：对每个源 schema 中的 f64 列生成有限值校验查询（subject, sql）。
@@ -726,8 +798,12 @@ impl Codegen<'_> {
                     x = x
                 )
             }
-            Lower => format!("lower(({}))", self.emit_expr(&args[0], env)),
-            Upper => format!("upper(({}))", self.emit_expr(&args[0], env)),
+            // ch22：lower/upper 走前言里的守卫宏（`pebble_lower` / `pebble_upper`）——
+            // 宏体是 translate(s, from, to)，from/to 来自 pebble_hir::case_map 的
+            // Unicode 16.0 简单映射表。**不用引擎自带的 lower()/upper()**：它们的表
+            // 随引擎版本漂移（版本差异占 225/254），且事后修正会误伤正确字符。
+            Lower => format!("pebble_lower(({}))", self.emit_expr(&args[0], env)),
+            Upper => format!("pebble_upper(({}))", self.emit_expr(&args[0], env)),
             // 不能直接用 DuckDB 的 `trim(x)`：实测它不去掉制表符（第 11 章）。把规范要求的
             // Unicode White_Space 字符集显式交给 `trim(x, chars)`
             Trim => format!(

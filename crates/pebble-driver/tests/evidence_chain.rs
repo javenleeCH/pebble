@@ -568,5 +568,66 @@ fn fused_layers_match_a_plain_calculation_when_duckdb_present() {
     assert_eq!(got, expected);
 }
 
+/// ch22：语义版本绑定——用不同语义版本的二进制执行已审 manifest 必须被拒绝（RUN-005）。
+///
+/// 语义变更（如 lower/upper 的映射定义）会让「按旧语义审批的 manifest」在新二进制下
+/// 跑出不同结果——证据链的「审批即承诺」当场失效。两条 run 路径都要拒绝。
+#[test]
+fn run_rejects_manifest_from_a_different_semantics_version() {
+    set_repo_cwd();
+    let out = out_dir("semantics-mismatch");
+    cmd_build(
+        &example("00_m0_revenue.pebble"),
+        &locks_dir(),
+        &out,
+        None,
+        None,
+    )
+    .expect("build");
+
+    // 把 manifest 的语义版本改成「上一个版本」（模拟旧审批）
+    let manifest_path = out.join("manifest.json");
+    let text = std::fs::read_to_string(&manifest_path).expect("manifest");
+    let mut value: serde_json::Value = serde_json::from_str(&text).expect("解析 manifest");
+    value["semantics_version"] = serde_json::Value::String("pebble-semantics-0.1".into());
+    std::fs::write(&manifest_path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+    // DuckDB 路径拒绝
+    let duck = cmd_run(&out, None, None).expect("run 不应 panic");
+    assert!(!duck.ok, "语义版本不匹配时必须拒绝执行");
+    let receipt: pebble_hir::ExecutionReceipt =
+        serde_json::from_str(&std::fs::read_to_string(&duck.receipt_path).unwrap()).unwrap();
+    match receipt.status {
+        pebble_hir::ExecutionStatus::Failed { code, message } => {
+            assert_eq!(
+                code,
+                pebble_hir::RunCode::SemanticsMismatch,
+                "必须是 RUN-005"
+            );
+            assert!(
+                message.contains("pebble-semantics-0.1"),
+                "消息应指出旧版本：{message}"
+            );
+        }
+        other => panic!("应为失败回执，得到 {other:?}"),
+    }
+
+    // native 路径同样拒绝
+    let native = pebble_driver::cmd_run_native(&out).expect("native run 不应 panic");
+    assert!(!native.ok, "native 路径也必须拒绝");
+    let receipt2: pebble_hir::ExecutionReceipt =
+        serde_json::from_str(&std::fs::read_to_string(&native.receipt_path).unwrap()).unwrap();
+    assert!(
+        matches!(
+            receipt2.status,
+            pebble_hir::ExecutionStatus::Failed {
+                code: pebble_hir::RunCode::SemanticsMismatch,
+                ..
+            }
+        ),
+        "native 路径也必须是 RUN-005"
+    );
+}
+
 #[allow(dead_code)]
 fn unused(_: &Path) {}

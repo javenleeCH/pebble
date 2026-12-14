@@ -94,6 +94,10 @@ pub enum Code {
     RunSchemaValidation,
     RunIoFailure,
     RunResourceExhausted,
+    /// ch22：已审 manifest 的语义版本与本二进制不一致——拒绝执行。
+    /// 语义变更（如 lower/upper 的映射定义）会让旧审批在新二进制下行为不同，
+    /// 证据链的「审批即承诺」因此失效；宁可拒绝，不可静默跑出另一种结果。
+    RunSemanticsMismatch,
 }
 
 impl Code {
@@ -138,6 +142,7 @@ impl Code {
             Code::RunSchemaValidation => "RUN-002",
             Code::RunIoFailure => "RUN-003",
             Code::RunResourceExhausted => "RUN-004",
+            Code::RunSemanticsMismatch => "RUN-005",
         }
     }
 }

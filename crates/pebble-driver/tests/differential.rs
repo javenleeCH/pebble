@@ -195,11 +195,12 @@ fn cast_matrix_on_duckdb_matches_the_reference_implementation() {
 
 /// 内置字符串函数在真实 DuckDB 上的结果，与规范（04 §4.8）逐格对拍。
 ///
-/// `lower` / `upper` 有三处**已知的语义差集**：DuckDB 实现的是 Unicode 的「简单」大小写映射，
-/// 规范写的是「全」映射。这里先把现状钉住，不假装它是对的——差集消掉的那一天，
-/// 这三行 special case 就该删掉（见教程第 11 章）。
+/// ch22：`lower` / `upper` 的三处已知差集**已消除**——语义改为 Unicode 16.0
+/// 逐码点简单映射（`pebble_hir::case_map`），DuckDB 侧用 `translate` 宏守卫
+/// 收敛到同一张表（不再用引擎自带的 `lower()`/`upper()`）。本测试的期望值直接
+/// 取自 Pebble 表：它就是规范本身，不是「Rust 的 to_lowercase」。
 #[test]
-fn string_builtins_on_duckdb_match_the_spec_except_known_gaps() {
+fn string_builtins_on_duckdb_match_the_spec() {
     set_repo_cwd();
     if support::duckdb_or_skip("字符串函数对拍").is_none() {
         return;
@@ -225,13 +226,6 @@ fn string_builtins_on_duckdb_match_the_spec_except_known_gaps() {
     for (i, (line, cells)) in rows.iter().zip(&input).enumerate() {
         let s = cells[0].as_str();
         let context = format!("strings.csv 第 {} 行（s = {s:?}）", i + 2);
-        // 已知差集：简单映射 ≠ 全映射
-        let (low, up): (String, String) = match s {
-            "İstanbul" => ("istanbul".into(), "İSTANBUL".into()), // 全映射的小写是 i + U+0307
-            "ß" => ("ß".into(), "ẞ".into()),                      // 全映射的大写是 SS
-            "ΣΑΣ" => ("σασ".into(), "ΣΑΣ".into()),                // 全映射的词尾 σ 是 ς
-            other => (other.to_lowercase(), other.to_uppercase()),
-        };
         check_row(
             &context,
             line,
@@ -239,8 +233,9 @@ fn string_builtins_on_duckdb_match_the_spec_except_known_gaps() {
                 Cell::S(s.to_string()),
                 Cell::S(s.trim().to_string()),
                 Cell::I(s.chars().count() as i64),
-                Cell::S(low),
-                Cell::S(up),
+                // 期望值 = Pebble 表（规范），不再是 Rust std 的全映射
+                Cell::S(pebble_hir::case_map::lower(s)),
+                Cell::S(pebble_hir::case_map::upper(s)),
                 Cell::S(s.contains('b').to_string()),
             ],
         );
@@ -351,6 +346,11 @@ fn having_keeps_the_same_groups_as_a_filter_after_agg() {
 /// 给语言加新特性，不得改变既有程序的 HIR 哈希。样例 00 的哈希固定在这里：
 /// 它变了，要么语义被有意地改了（那就要更新这里的常量，并当作一次新的审批），
 /// 要么新特性意外地动了既有程序的 lowering（那是 bug）。
+///
+/// ch22 更新记录（**有意的语义变更**）：`SEMANTICS_VERSION` 从 `pebble-semantics-0.1`
+/// 升到 `0.2`（lower/upper 的映射定义改为 Unicode 16.0 简单映射）。语义版本进
+/// canonical HIR，所以**所有**程序的 HIR 哈希都变了——这正是语义变更应有的诚实表现：
+/// 旧审批（按 0.1 语义）不会被新二进制悄悄重新解释（run 时 RUN-005 拒绝）。
 #[test]
 fn existing_programs_keep_their_hir_hash() {
     set_repo_cwd();
@@ -359,7 +359,7 @@ fn existing_programs_keep_their_hir_hash() {
     let src = repo().join("examples").join("00_m0_revenue.pebble");
     let summary = cmd_build(&src, &locks_dir(), &out, None, None).expect("build");
     assert_eq!(
-        summary.hir_hash,
-        "sha256:4a895435e887280a4cdd4811b471b809329a505bc128b665de35b531c7026a69"
+        summary.hir_hash, "sha256:3d9c2af373df2c2fc09755f0bbdad04e0d5c24556c55e25c1b73a718f833e550",
+        "pebble-semantics-0.2 下的样例 00 哈希"
     );
 }

@@ -459,6 +459,12 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
         );
     }
 
+    // ch22：语义版本绑定——旧 manifest 按旧语义审批，新二进制按新语义执行
+    // 会让「审批即承诺」失效（例：lower/upper 的映射定义变了）。宁可拒绝。
+    if let Some(outcome) = reject_semantics_mismatch(build_dir, &manifest, &manifest_hash) {
+        return Ok(outcome);
+    }
+
     // 1. 读取 canonical.hir（native 路径的输入工件）
     let hir_bytes = std::fs::read(build_dir.join("canonical.hir"))
         .map_err(|e| format!("读取 canonical.hir 失败: {}", e))?;
@@ -630,6 +636,12 @@ pub fn cmd_run(
     let validations: Vec<serde_json::Value> = load_json(&build_dir.join("validations.json"))?;
 
     let manifest_hash = format!("sha256:{}", manifest.compute_hash());
+
+    // ch22：语义版本绑定（同 native 路径）——拒绝用不同语义的二进制执行已审 manifest
+    if let Some(outcome) = reject_semantics_mismatch(build_dir, &manifest, &manifest_hash) {
+        return Ok(outcome);
+    }
+
     let artifact = BackendArtifact::DuckDbSql {
         canonical_sql: plan_sql.clone(),
     };
@@ -1002,6 +1014,36 @@ fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("读取 {} 失败: {}", path.display(), e))?;
     serde_json::from_str(&text).map_err(|e| format!("解析 {} 失败: {}", path.display(), e))
+}
+
+/// ch22：语义版本绑定的守卫——manifest 声明的语义版本与本二进制不一致时拒绝执行，
+/// 写失败回执（RUN-005）。返回 `Some(outcome)` 表示已拒绝。
+///
+/// 为什么必须拒绝：语义变更（如 lower/upper 的映射定义）会让「按旧语义审批的
+/// manifest」在新二进制下跑出不同结果——证据链的「审批即承诺」当场失效。
+/// 引擎版本绑定（engine_version_requirement）管不到这一层：native 路径的引擎
+/// 版本是编译器版本，而语义表是 Pebble 自己的。
+fn reject_semantics_mismatch(
+    build_dir: &Path,
+    manifest: &ExecutionManifest,
+    manifest_hash: &str,
+) -> Option<RunOutcome> {
+    if manifest.semantics_version == pebble_hir::SEMANTICS_VERSION {
+        return None;
+    }
+    let message = format!(
+        "已审 manifest 的语义版本 {} 与本二进制的 {} 不一致——拒绝执行（用匹配的版本重新 build）",
+        manifest.semantics_version,
+        pebble_hir::SEMANTICS_VERSION
+    );
+    let receipt = failed_receipt(
+        manifest,
+        manifest_hash,
+        &manifest.artifact_hash,
+        RunCode::SemanticsMismatch,
+        &message,
+    );
+    write_receipt(build_dir, receipt, false, None).ok()
 }
 
 // ---------- verify ----------

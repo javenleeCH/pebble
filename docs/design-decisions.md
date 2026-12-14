@@ -287,7 +287,7 @@ receipt 记录 manifest hash、实际提交 SQL hash、引擎版本、输入校�
 v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成紧跟聚合的 `filter`，HIR 哈希与 `.agg(…).filter(…)` 相同；紧跟聚合的 `filter` 在 SQL 里并进聚合层的 `HAVING`（聚合屏障唯一的例外；HAVING 中的聚合输出引用替换为表达式，不依赖方言的别名引用）。这改变了「聚合后接 filter」的程序生成的 SQL——工件哈希随之改变，HIR 哈希不变。v2 尚未随任何发布固化，所以没有再升版本号；发布之后再发生这种形态改变，必须升版本。
 `cast` 只允许 `i64→f64`、`f64→i64`（取偶取整，越界为 null）、`string→i64`、`string→f64`（严格文法）；可能失败的转换结果一律可空。取值规则的参考实现在 `pebble_semantics::cast`，后端 SQL 用守卫把引擎行为收敛到规范，二者在真实 DuckDB 上逐格对拍。新 HIR 表达式 `Cast` 以新标签 `V` 编码，既有编码不变，旧程序哈希不变。
 同批修复（都是「对的程序编译不过」或「语义差集」）：常量表达式里的内置函数调用被误报为 SEM-016；混合类型的常量除零（`1.5 / 0`）未被诊断；`trim` 沿用 DuckDB 默认行为、不去制表符。
-已知语义差集（未修）：`lower` / `upper` 的三处结果与规范的 Unicode 全映射不一致（DuckDB 实现为简单映射）。消除差集需要在 SQL 里为一百余个特殊码点写守卫，或把规范改为简单映射——属于语言设计决定，待定。
+~~已知语义差集~~（**2026-12-14 已定稿并消除**，见 §7.10）：`lower` / `upper` 原规范写 Unicode 全映射、DuckDB 实现为简单映射。量化后决策为「锁定 Unicode 版本 + Pebble 内置简单映射表 + 双后端从表实现」。
 
 下一步（按序，2026-11-28 修订）：~~M2~~（✅ ch12）→ ~~威胁模型与恶意查询测试集~~（✅ ch13）→ 更多语义边界测试（Kleene 反例矩阵、除零/溢出动态用例）→ v0.1.1 剩余项（字符串函数、join/distinct/write/print 硬化、Schema 版本仓库）与 `lower`/`upper` 差集的决定 → ~~M3 宿主 SDK 与资源配额~~（✅ ch13）→ M4 MLIR 原生后端（主路线；Cranelift 研究对照）→ M5 设计伙伴。Polars 第二后端已取消。M4 增补 AOT 必达目标并重排章节地图（2026-12-04），见 §3.3「M4-AOT 路线修订」。
 
@@ -382,3 +382,28 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
   3. `select` 同时取 `a.id` 和 `b.id` 被 SCH-003 拒绝——正确行为，测试改用别名。
   4. 物理计划 id 退化（见上）。
 - 诚实边界：只有 inner join；等值键提取只认顶层合取项的直接形式；join 输出顺序未定义（与 SQL 一致，测试靠 sort 对齐）；聚合状态机仍在宿主。
+
+### 7.10 `lower` / `upper` 语义定稿（2026-12-14，教程第 22 章）
+
+**决策：锁定 Unicode 版本 + Pebble 内置简单映射表 + 两个后端都从表实现。** 规范从「Unicode 16.0 全映射」改为「Unicode 16.0 **逐码点简单**映射」。
+
+量化（全量 1,112,064 码点，Rust 全映射 vs DuckDB 1.4.1）改变了问题的性质：
+
+| 类别 | lower | upper | 合计 |
+|---|---|---|---|
+| 语义差异（简单 vs 全映射） | 1 | 28 | 29 |
+| **Unicode 版本差异**（DuckDB 表旧、恒等未映射） | 75 | 150 | **225** |
+| 合计 | 76 | 178 | **254** |
+
+三条决定性事实：
+1. **版本差异占 225/254**——原文档记的「百余个特殊码点」低估了，且没意识到更根本的问题：规范承诺某个 Unicode 版本，但引擎与语言运行时自带的表**都不可控**（DuckDB 升级会漂移；native 侧 Rust 的 `to_lowercase` 还随 rustc 漂移）。
+2. **全映射在 SQL 里无法正确实现**——词尾 sigma 需要 lookahead，DuckDB 的 `regexp_replace` 用 RE2 不支持。选全映射等于放弃 DuckDB 后端的一致性。
+3. **native 与 DuckDB 早已分叉**（Rust 全映射 vs DuckDB 简单映射）且从未被对拍覆盖。
+
+定稿内容：
+- **语义**：逐码点、一对一、无上下文规则（`lower("ΣΑΣ")` = `"σασ"`）、无区域特化（`lower("İ")` = `"i"`）、无映射即恒等（`upper("ß")` = `"ß"`——UnicodeData 的 `Simple_Uppercase_Mapping` 为空，全映射的 `SS` 只在 SpecialCasing 里，不采用）。
+- **单一事实源**：`pebble-hir/src/case_map.rs`（Unicode 16.0.0，2933 条，从 UCD `UnicodeData.txt` 字段 13/14 可复现生成；含 6 个自检测试）。
+- **DuckDB 守卫**：`translate(s, from, to)` 宏，from/to 是全部非恒等项（lower 1460 / upper 1477 码点）。**不用引擎的 `lower()`/`upper()`**——「事后修正差异码点」会误伤本来正确的字符（把 A→B 的修正应用到原本就是 B 的输入上）。宏定义进 canonical 前言，是被审内容。**验收：全量码点对拍，Pebble 表 vs DuckDB 宏，差异 0。**
+- **native 侧**：查表（`pebble_hir::case_map::lower/upper`），解释器与常量折叠同源——不再用 Rust std 的全映射。
+- **语义版本绑定**：`SEMANTICS_VERSION` 升到 `pebble-semantics-0.2`（进 canonical HIR → 所有程序的 HIR 哈希改变，这是语义变更的诚实表现）；**run 时核对 manifest 的语义版本，不一致则拒绝执行（RUN-005）**——否则「按旧语义审批的 manifest」会被新二进制悄悄重新解释。两条 run 路径都拒绝，已测。
+- ch11 的三处 special case 差集随之删除；`string_builtins_on_duckdb_match_the_spec` 的期望值改为直接取 Pebble 表。

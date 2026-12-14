@@ -317,14 +317,17 @@ fn eval_call(name: BuiltinFn, args: Vec<Value>) -> Result<Value, EvalError> {
             Value::F64(f) => Ok(Value::F64(round_ties_to_even(*f))),
             _ => Err(EvalError("round 需要 f64".into())),
         },
+        // lower/upper 走 Pebble 内置的 Unicode 16.0 **简单**映射表（ch22）——
+        // 不用 Rust 的 to_lowercase()：那是全映射（含词尾 sigma、ß→SS），
+        // 且随 rustc 的 Unicode 版本漂移。语义由 pebble_hir::case_map 单一事实源定义。
         Lower => match &args[0] {
             Value::Null => Ok(Value::Null),
-            Value::Str(s) => Ok(Value::Str(s.to_lowercase())),
+            Value::Str(s) => Ok(Value::Str(pebble_hir::case_map::lower(s))),
             _ => Err(EvalError("lower 需要 string".into())),
         },
         Upper => match &args[0] {
             Value::Null => Ok(Value::Null),
-            Value::Str(s) => Ok(Value::Str(s.to_uppercase())),
+            Value::Str(s) => Ok(Value::Str(pebble_hir::case_map::upper(s))),
             _ => Err(EvalError("upper 需要 string".into())),
         },
         Trim => match &args[0] {
@@ -573,5 +576,46 @@ Table("orders.csv") as o
         assert_eq!(round_ties_to_even(-3.5), -4.0);
         assert_eq!(round_ties_to_even(2.4), 2.0);
         assert_eq!(round_ties_to_even(2.6), 3.0);
+    }
+
+    /// ch22：lower/upper 走 Pebble 的简单映射表，**不是** Rust std 的全映射。
+    /// 三处经典分叉逐个钉住——它们是「用错实现」最容易被发现的指纹。
+    #[test]
+    fn lower_upper_use_simple_mapping_table() {
+        let call = |name: BuiltinFn, s: &str| {
+            let expr = THirExpr::Call {
+                name,
+                args: vec![THirExpr::Literal {
+                    value: Literal::Str(s.to_string()),
+                    ty: Type::Str,
+                    span: Span::new(0, 0),
+                }],
+                ty: Type::Str,
+                span: Span::new(0, 0),
+            };
+            eval_expr(&expr, &Row::new()).expect("求值")
+        };
+
+        // İ：全映射给 i + U+0307（2 码点）；简单映射给 i
+        assert_eq!(call(BuiltinFn::Lower, "İ"), Value::Str("i".into()));
+        // ß：全映射大写给 SS；简单映射恒等（UnicodeData 的 Simple_Uppercase 为空）
+        assert_eq!(call(BuiltinFn::Upper, "ß"), Value::Str("ß".into()));
+        // 词尾 sigma：全映射给 ς；简单映射无上下文规则
+        assert_eq!(call(BuiltinFn::Lower, "ΣΑΣ"), Value::Str("σασ".into()));
+        // ASCII 照常
+        assert_eq!(call(BuiltinFn::Lower, "ABC"), Value::Str("abc".into()));
+        assert_eq!(call(BuiltinFn::Upper, "abc"), Value::Str("ABC".into()));
+        // null 传播
+        let null_expr = THirExpr::Call {
+            name: BuiltinFn::Lower,
+            args: vec![THirExpr::Literal {
+                value: Literal::Null,
+                ty: Type::Opt(Box::new(Type::Str)),
+                span: Span::new(0, 0),
+            }],
+            ty: Type::Opt(Box::new(Type::Str)),
+            span: Span::new(0, 0),
+        };
+        assert_eq!(eval_expr(&null_expr, &Row::new()).unwrap(), Value::Null);
     }
 }

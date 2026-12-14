@@ -173,6 +173,8 @@ pub enum RunCode {
     IoFailure,
     /// 取消 / OOM / 配额耗尽（RUN-004）
     ResourceExhausted,
+    /// 已审 manifest 的语义版本与本二进制不一致（RUN-005，ch22）
+    SemanticsMismatch,
 }
 
 impl RunCode {
@@ -182,6 +184,7 @@ impl RunCode {
             RunCode::SchemaValidation => "RUN-002",
             RunCode::IoFailure => "RUN-003",
             RunCode::ResourceExhausted => "RUN-004",
+            RunCode::SemanticsMismatch => "RUN-005",
         }
     }
 }
