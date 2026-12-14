@@ -10,16 +10,19 @@
 //! - [`exec`]：算子骨架 `execute_plan_with`（ch15/19，引擎可插拔）
 //! - [`aot`]：AOT 侧运行时——packed-ABI 编组、表达式位置遍历、
 //!   canonical HIR → PhysicalPlan 加载、输出渲染、[`aot::AotEngine`]
+//! - [`csv_out`]：write 终端的 CSV 渲染（ch24，与 DuckDB `COPY TO` 逐字节一致）
 //!
 //! 编译器侧（pebble-mlir）依赖本 crate 并 re-export：JIT/AOT 的编组代码
 //! 只此一份（ch19 的教训：`i64 as u128` 符号扩展那类 bug 出在编组——
 //! 编组有两份，差分就保不住 ABI 一致性）。
 
 pub mod aot;
+pub mod csv_out;
 pub mod eval;
 pub mod exec;
 
 pub use aot::{AotEngine, AotFn, BaseType, ParamKind, call_expr_fn, load_plan, render_csv};
+pub use csv_out::render_csv_duckdb;
 pub use eval::{EvalError, Row, Value, eval_expr};
 pub use exec::{
     Columns, ExprEngine, InterpreterEngine, NativeResult, execute_plan, execute_plan_sources,

@@ -42,18 +42,19 @@
 | [第 21 章](ch21-join硬化与native哈希连接.md) | join 硬化：DAG 执行、native HashJoin、四个语义分叉的修复 | `pebble-hir/src/physical.rs`、`pebble-runtime/src/exec.rs`、`tests/{physical_dag,join_differential}.rs` | 见 git log |
 | [第 22 章](ch22-lower-upper语义定稿.md) | lower/upper 语义定稿：量化 254 码点、内置简单映射表、双后端守卫、语义版本绑定 | `pebble-hir/src/case_map.rs`、`pebble-duckdb/src/lib.rs`（`case_macros`） | 见 git log |
 | [第 23 章](ch23-语义边界矩阵与distinct硬化.md) | 语义边界矩阵 + distinct 硬化：Kleene 9 格、checked-null 动态用例、守卫漏洞与工件版本 v3 | `pebble-driver/tests/semantics_matrix.rs`、`pebble-duckdb/src/lib.rs`（`emit_int_arith`） | 见 git log |
+| [第 24 章](ch24-write终端硬化.md) | write 终端硬化：native 真落盘、CSV 输出逐字节三方对拍、输入侧缺口记录 | `pebble-runtime/src/csv_out.rs`、`pebble-driver/tests/write_diff.rs` | 见 git log |
 | [附录 A](appendix-ci-发布门禁.md) | CI 与发布门禁：把纪律变成机器 | `.github/workflows/*`、`docs_gate.rs` | 见 git log |
 
 > M0 的实现以单个大提交 `3bccd59` 收口（教训：教程驱动应当「每章一 commit」）。从第 8 章起严格执行：一章一个 commit，读者 checkout 到该章的提交就能复现本章内容。
 
 ## 后续章节规划（实现一章、写一章）
 
-- 第 24 章：`write` / `print` 硬化——native 端真落盘、CSV 输出格式三方对拍、路径安全与原子性
-- 第 25 章：P0 表达式全集 IR 编码（Sub/Mul/Div、f64 finite、cast、if）+ 向量化批处理入口 ABI——搬空 ch19 诚实边界清单
-- 第 26 章：行级算子进 IR——scan/filter/extend/select 变 `scf.for` 列式批循环，runtime 退到 CSV 解码与分配器
-- 第 27 章：聚合状态机进 IR——分组哈希与累加搬出宿主
-- 第 28 章：sort/take 与输出格式化；排序内核先走 runtime 调用（诚实标注）
-- 第 29 章：`pebble compile` 命令与证据链收口——compile.json、exe 内嵌计划哈希、`run --backend aot`、receipt 记 `aot`
+- 第 25 章：CSV 输入解析硬化——`""` 的 null/空串语义定稿 + native 解析器支持引号转义与引号内换行
+- 第 26 章：P0 表达式全集 IR 编码（Sub/Mul/Div、f64 finite、cast、if）+ 向量化批处理入口 ABI——搬空 ch19 诚实边界清单
+- 第 27 章：行级算子进 IR——scan/filter/extend/select 变 `scf.for` 列式批循环，runtime 退到 CSV 解码与分配器
+- 第 28 章：聚合状态机进 IR——分组哈希与累加搬出宿主
+- 第 29 章：sort/take 与输出格式化；排序内核先走 runtime 调用（诚实标注）
+- 第 30 章：`pebble compile` 命令与证据链收口——compile.json、exe 内嵌计划哈希、`run --backend aot`、receipt 记 `aot`
 
 > 排序说明：codegen 融合（第 10 章）原本排在 `having/cast` 之后，提前是因为它修的是已发布后端的一个真实限制，
 > 而且它会改变全部 canonical SQL——越早做，需要重新审批的东西越少。

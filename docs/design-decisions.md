@@ -419,3 +419,14 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 - **抓到两个渲染/规范化分叉**：native 的 CSV 读入未做 f64 零值规范化（`-0.0` 保留 → distinct 输出 `-0`，DuckDB 输出 `0.0`）；`render_value` 用 `to_string()` 把 `1.0` 渲染成 `"1"`（DuckDB 输出 `"1.0"`）。修复：读入时 `-0.0 → +0.0`，渲染改 `{:?}`。
 - **工件版本 v2 → v3**：守卫改了 canonical SQL 正文 → 所有程序的工件哈希改变；按 §7.1「发布之后的形态改变必须升版本」升头标。docs_gate 当场抓到 ch10/ch11 的示例 SQL 头还写着 v2。
 - 诚实边界：算术全集不含 JIT（Sub/Mul/Div/Mod/f64 不在 JIT 表达式子集，显式报错）；null 与科学计数法指数符号两处归一化是**摘要渲染**差异（已在测试注释说明）；`write`/`print` 仍未硬化（native 只物化不落盘）。
+
+### 7.12 write 终端硬化（2026-12-14，教程第 24 章）
+
+**native 的 `write` 终端真落盘了**（渲染 5 单测 + 三方逐字节对拍 3 用例全绿）：
+
+- **落盘在宿主层**：runtime 保持纯计算（物化 `NativeResult`），driver 负责渲染 + `write_atomic`——符合受控效应红线（变换核心无用户可见任意副作用）。
+- **CSV 渲染规则全部实测自 DuckDB `COPY TO (HEADER, DELIMITER ',')`**（`pebble-runtime/src/csv_out.rs`）：null → 裸空、**空串 → `""`**（否则与 null 无法区分）、含 `,` `"` `\n` `\r` 加引号且内部引号翻倍、空格/tab/反斜杠不需引号、f64 `{:?}`、行尾 LF 且末尾带换行、表头同样转义。
+- **三方逐字节对拍**（`write_diff.rs`）：转义全集 / 空结果集 / join+聚合后落盘——DuckDB 与 native（及机器码）写出的文件字节一致。唯一归一化是 f64 科学计数法指数符号（`1e307` vs `1e+307`）。
+- **JIT 字符串结果缺口（修了最误导人的部分）**：字符串节点的 `ptr|len` 标记泄漏成返回值会生成非法 IR，报错是一大段内部 IR 文本。修复：`codegen_func` 提前拒绝标记泄漏 / 字符串结果 / f64 结果，给一句人能看懂的话。
+- **输入侧三个缺口（记录边界，留给下一章）**：引号转义 `""`（native 解析器不支持）、引号内换行（native 不支持，DuckDB sniffer 拒绝整份文件）、**`""` 的 null/空串语义分叉**（DuckDB 读成 null，native 按 RFC 4180 读成空串——对齐要改 codegen 的 `allow_quoted_nulls`，会动 canonical SQL 并升工件版本，且需先定语义）。
+- 诚实边界：print 仍是摘要（≡ collect）；路径不做沙箱（路径进 canonical SQL 是被审内容，但 Pebble 不限制可写位置）；JIT 不支持字符串结果（输出侧转义的三方覆盖由 runtime 单测 + DuckDB≡解释器承担）；AOT 的 write 未接（`run_plan` 仍只物化）。

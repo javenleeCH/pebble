@@ -47,6 +47,7 @@ const CHAPTERS: &[&str] = &[
     "ch21-join硬化与native哈希连接.md",
     "ch22-lower-upper语义定稿.md",
     "ch23-语义边界矩阵与distinct硬化.md",
+    "ch24-write终端硬化.md",
     "appendix-ci-发布门禁.md",
 ];
 
@@ -198,6 +199,9 @@ fn tutorial_referenced_assets_exist() {
         "docs/draft/spec/04-expressions.md",
         // ch23：语义边界矩阵与 distinct 硬化
         "crates/pebble-driver/tests/semantics_matrix.rs",
+        // ch24：write 终端硬化
+        "crates/pebble-runtime/src/csv_out.rs",
+        "crates/pebble-driver/tests/write_diff.rs",
         "crates/pebble-driver/tests/differential.rs",
         "crates/pebble-parser/tests/recovery.rs",
         "crates/pebble-driver/tests/diagnostics.rs",

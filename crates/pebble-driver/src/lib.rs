@@ -560,33 +560,61 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
     };
 
     // 7. 生成 receipt 与输出
+    // 7. 输出：write 终端真落盘（ch24），collect/print 走摘要
     let (status, output_summary) = match result {
         Ok(native) => {
-            // 渲染输出（与 DuckDB 路径类似：行数 + 前几行）
-            let lines: Vec<String> = native
-                .rows
-                .iter()
-                .map(|row| {
-                    native
-                        .columns
+            match &manifest.terminal_options {
+                CanonicalTerminalOptions::Write { path } => {
+                    // 受控终端效应：计算核心不落盘，宿主层负责写文件。
+                    // 渲染与 DuckDB `COPY TO (HEADER, DELIMITER ',')` 逐字节一致
+                    // （pebble_runtime::csv_out），原子写避免半截输出。
+                    let csv = pebble_runtime::render_csv_duckdb(&native);
+                    match write_atomic(Path::new(path), csv.as_bytes()) {
+                        Ok(()) => (
+                            ExecutionStatus::Ok,
+                            Some(format!(
+                                "write → {}（已写出，{} 行）",
+                                path,
+                                native.rows.len()
+                            )),
+                        ),
+                        Err(e) => (
+                            ExecutionStatus::Failed {
+                                code: RunCode::IoFailure,
+                                message: format!("写出 {} 失败: {}", path, e),
+                            },
+                            None,
+                        ),
+                    }
+                }
+                _ => {
+                    // 渲染输出（与 DuckDB 路径类似：行数 + 前几行）
+                    let lines: Vec<String> = native
+                        .rows
                         .iter()
-                        .map(|(fid, _)| render_value(row.get(fid)))
+                        .map(|row| {
+                            native
+                                .columns
+                                .iter()
+                                .map(|(fid, _)| render_value(row.get(fid)))
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        })
+                        .collect();
+                    let body = lines
+                        .iter()
+                        .take(11)
+                        .cloned()
                         .collect::<Vec<_>>()
-                        .join(",")
-                })
-                .collect();
-            let body = lines
-                .iter()
-                .take(11)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n");
-            let summary = if lines.len() > 11 {
-                format!("{} 行结果（前 11 行）：\n{}", lines.len(), body)
-            } else {
-                format!("{} 行结果：\n{}", lines.len(), body)
-            };
-            (ExecutionStatus::Ok, Some(summary))
+                        .join("\n");
+                    let summary = if lines.len() > 11 {
+                        format!("{} 行结果（前 11 行）：\n{}", lines.len(), body)
+                    } else {
+                        format!("{} 行结果：\n{}", lines.len(), body)
+                    };
+                    (ExecutionStatus::Ok, Some(summary))
+                }
+            }
         }
         Err(e) => (
             ExecutionStatus::Failed {

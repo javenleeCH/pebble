@@ -531,6 +531,27 @@ pub(crate) fn codegen_func(name: &str, expr: &THirExpr) -> Result<ExprCode, Stri
     // 2. 生成表达式体
     let result = gen_expr(&mut cg, expr, &field_params)?;
 
+    // 2b. 提前拒绝无法用 packed-i128 ABI 返回的结果（ch24）：
+    // 字符串节点在 IR 里是 "ptr|len" 标记（只在 Eq(str,str) 里消费），
+    // 一旦它成为返回值就会生成非法 IR——那时的报错是一大段内部 IR 文本，
+    // 没人看得懂。f64 同理（编译期就该拒绝，而不是解包时报「内部错误」）。
+    if result.contains('|') {
+        return Err(
+            "JIT 引擎不支持字符串结果的表达式（packed-i128 ABI 装不下 ptr+len；\
+             字符串只在 Eq(str,str) 比较里支持）"
+                .into(),
+        );
+    }
+    match base_type(expr_ty(expr)) {
+        BaseType::Str => {
+            return Err("JIT 引擎不支持字符串结果（ch19 边界）".into());
+        }
+        BaseType::F64 => {
+            return Err("JIT 引擎不支持 f64 结果（ch19 边界）".into());
+        }
+        BaseType::I64 | BaseType::Bool => {}
+    }
+
     // 3. 组装函数文本
     let params = cg.params_mlir.join(", ");
     let body = cg.lines.join("\n");

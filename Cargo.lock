@@ -681,6 +681,7 @@ dependencies = [
  "pebble-latex",
  "pebble-mlir",
  "pebble-parser",
+ "pebble-runtime",
  "pebble-semantics",
  "proptest",
  "serde",

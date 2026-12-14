@@ -16,6 +16,8 @@ pebble-semantics = { path = "../pebble-semantics" }
 pebble-duckdb = { path = "../pebble-duckdb" }
 pebble-latex = { path = "../pebble-latex" }
 pebble-mlir = { path = "../pebble-mlir" }
+# ch24：write 终端的 CSV 渲染（宿主层落盘，不经编译器 crate）
+pebble-runtime = { path = "../pebble-runtime" }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
