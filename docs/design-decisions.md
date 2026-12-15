@@ -489,3 +489,16 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 - **print 落 stdout**：受控终端效应——计算核心不打印，宿主层 `print!` 渲染好的 CSV（含表头，与 write 同一套规则）；摘要同时保留（回执要有证据）。
 - **顺带修的输出列类型解码**：批函数输出列的 fid 是 extend/投影分配的新 id、不在 schema 里，按 schema 取类型会 fallback 成 i64——f64 被解成位模式、bool 被解成 0/1（`15.0` 变成 `4624633867356078080`）。修法与 ch28 的分组键同源：**类型取自表达式的静态类型**。
 - 诚实边界：排序内核在宿主（刻意分工，不是没做完）；distinct/join 仍回退行式；聚合后接 sort 仍回退。
+
+### 7.18 `pebble compile` 与证据链收口（2026-12-14，教程第 30 章）
+
+**M4-AOT 路线收口**——ch20 的 AOT 骨架接成完整证据链（端到端 3 测全绿）：
+
+- **被审对象从 plan.sql 换成 exe**：四条 run 路径的提交工件各不相同——duckdb 交 `plan.sql`、native/native-jit 交 `canonical.hir`、**aot 交 `pipeline.exe`**。AOT 的执行者是 exe，审批者批准的是「这个 exe 会跑出这个结果」，所以 `compile.json` 记 exe 内容哈希，`run --backend aot` 用它绑定回执。
+- **exe 自证来源**：shim 里嵌 `PLAN_HIR_HASH` 常量，启动时经 **stderr** 自报（stdout 只有 CSV 数据，便于与其它后端逐字对拍）。
+- **两道核对**（任一不符 → 写失败回执，失败也是证据）：① exe 内容哈希 == `compile.json`（防 exe 被换）；② exe 自报的计划哈希 == `compile.json` 的 hir_hash == 已审 manifest（防 exe 嵌入的不是已审计划）。篡改 exe 的测试已覆盖。
+- **rlib 定位**：从 ch20 的测试搬进 driver——`target/debug/libpebble_runtime.rlib` 与 `build/pebble-runtime/<hash>/out/` 变体里取 mtime 最新者（根拷贝可能滞后于最新 feature 变体），`search_dirs` 收全部 `out` 目录。
+- **三方差分**：AOT ≡ 解释器 ≡ DuckDB（跳过表头行——AOT 的 stdout 是完整 CSV 含表头，native 摘要不含）。
+- 诚实边界：AOT 只吃一个 CSV 参数（多源 join 未接）；exe 不做数据 TOCTOU（那是宿主 `run` 的职责）；`compile` 需要 `--features mlir-jit`；exe 依赖本机 rustc 与 rlib，不跨机器。
+
+**M4-AOT 形态至此完整**：同一份 canonical HIR，四条执行路径（DuckDB SQL / Rust 解释器 / MLIR JIT / AOT exe），三方差分；表达式、行循环、聚合状态机都已进机器码（ch26–ch28），证据链覆盖到 exe 本身。

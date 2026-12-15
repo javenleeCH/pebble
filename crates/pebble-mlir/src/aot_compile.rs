@@ -51,9 +51,13 @@ pub struct AotArtifact {
 ///
 /// `canonical_hir` 是已审计划字节——exe 嵌入的是**同一份字节**，
 /// 第 25 章由此把「exe 自证来源」接进证据链。
+///
+/// `hir_hash`（ch30）写进 shim 的 `PLAN_HIR_HASH` 常量——exe 运行时自报
+/// 「我执行的是哪个计划」，与宿主侧 receipt 的绑定互相印证。
 pub fn compile_pipeline(
     plan: &PhysicalPlan,
     canonical_hir: &[u8],
+    hir_hash: &str,
     out_dir: &Path,
 ) -> Result<AotArtifact, String> {
     std::fs::create_dir_all(out_dir)
@@ -94,7 +98,7 @@ pub fn compile_pipeline(
 
     // 3. 生成 shim + 复制 canonical.hir
     let shim_path = out_dir.join("pipeline.rs");
-    std::fs::write(&shim_path, generate_shim(&codes))
+    std::fs::write(&shim_path, generate_shim(&codes, hir_hash))
         .map_err(|e| format!("写出 pipeline.rs 失败: {e}"))?;
     let hir_path = out_dir.join("canonical.hir");
     std::fs::write(&hir_path, canonical_hir)
@@ -169,7 +173,10 @@ pub fn link_pipeline(
 
 /// 生成 shim 源码：extern 声明（packed 符号 `_mlir_pebble_expr_<i>`）+
 /// 每表达式的元数据静态表 + 包装函数 + main（读 CSV → 嵌入计划 → 执行 → 渲染）。
-fn generate_shim(codes: &[crate::jit_expr::ExprCode]) -> String {
+///
+/// ch30：`hir_hash` 作为常量嵌进 shim——exe 启动时自报计划来源（stderr），
+/// stdout 仍只有 CSV 数据（便于与其它后端逐字对拍）。
+fn generate_shim(codes: &[crate::jit_expr::ExprCode], hir_hash: &str) -> String {
     let mut externs = String::new();
     let mut statics = String::new();
     let mut wrappers = String::new();
@@ -224,6 +231,10 @@ use pebble_runtime::{{Row, Value}};
 extern "C" {{
 {externs}}}
 
+/// ch30：内嵌的计划哈希——exe 自证「我执行的是哪个计划」。
+/// 宿主侧的 receipt 用它与 compile.json 互相印证。
+const PLAN_HIR_HASH: &str = {hir_hash:?};
+
 {statics}
 {wrappers}
 fn main() {{
@@ -232,6 +243,8 @@ fn main() {{
         eprintln!("用法: pipeline.exe <csv-path>");
         std::process::exit(2);
     }}
+    // 自证来源走 stderr——stdout 只有数据，便于与其它后端逐字对拍
+    eprintln!("pebble-aot plan_hash = {{PLAN_HIR_HASH}}");
     let csv = std::fs::read_to_string(&args[1])
         .unwrap_or_else(|e| {{ eprintln!("读取 CSV 失败: {{e}}"); std::process::exit(2); }});
     let hir: &[u8] = include_bytes!("canonical.hir");

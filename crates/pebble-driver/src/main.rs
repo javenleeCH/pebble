@@ -33,6 +33,23 @@ enum Cmd {
         #[arg(long)]
         quota_rows: Option<u64>,
     },
+    /// ch30：AOT 编译——build → 机器码 .o → rustc 链接出 exe + compile.json
+    Compile {
+        /// Pebble 源文件
+        file: PathBuf,
+        /// Schema lock 目录（默认 locks）
+        #[arg(long, default_value = "locks")]
+        locks: PathBuf,
+        /// 输出目录（默认 target/pebble/<stem>）
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// pin DuckDB 精确版本
+        #[arg(long)]
+        pin_duckdb: Option<String>,
+        /// 静态预算配额（SEM-018）
+        #[arg(long)]
+        quota_rows: Option<u64>,
+    },
     /// 执行：数据哈希核对 + f64 预检 + 提交工件 → receipt
     Run {
         /// build 输出目录（含 manifest.json / plan.sql / validations.json）
@@ -43,7 +60,7 @@ enum Cmd {
         /// ch13：执行超时秒数，到期杀引擎 → RUN-004（宁可取消，不可失控）
         #[arg(long)]
         timeout_secs: Option<u64>,
-        /// ch16：执行后端（duckdb | native）；native 用 Rust 解释器执行 PhysicalPlan
+        /// 执行后端：duckdb | native | native-jit | aot
         #[arg(long, default_value = "duckdb")]
         backend: String,
     },
@@ -143,6 +160,8 @@ fn dispatch() -> i32 {
                 pebble_driver::cmd_run_native(&build_dir)
             } else if backend == "native-jit" {
                 pebble_driver::cmd_run_native_jit(&build_dir)
+            } else if backend == "aot" {
+                pebble_driver::cmd_run_aot(&build_dir)
             } else {
                 pebble_driver::cmd_run(&build_dir, duckdb.as_deref(), timeout_secs)
             };
@@ -159,6 +178,34 @@ fn dispatch() -> i32 {
                         println!("run: FAILED（详见 receipt.json）");
                         3
                     }
+                }
+                Err(e) => {
+                    eprintln!("[pebble] {}", e);
+                    1
+                }
+            }
+        }
+        Cmd::Compile {
+            file,
+            locks,
+            out,
+            pin_duckdb,
+            quota_rows,
+        } => {
+            let out = out.unwrap_or_else(|| pebble_driver::default_out_dir(&file));
+            match pebble_driver::cmd_compile(&file, &locks, &out, pin_duckdb, quota_rows) {
+                Ok(s) => {
+                    println!("pebble compile 完成");
+                    println!("  out_dir        = {}", s.out_dir.display());
+                    println!("  exe            = {}", s.exe_path.display());
+                    println!("  exe_hash       = {}", s.record.exe_hash);
+                    println!("  hir_hash       = {}", s.record.hir_hash);
+                    println!("  expr_count     = {}", s.record.expr_count);
+                    println!(
+                        "  compile.json   = {}",
+                        s.out_dir.join("compile.json").display()
+                    );
+                    0
                 }
                 Err(e) => {
                     eprintln!("[pebble] {}", e);

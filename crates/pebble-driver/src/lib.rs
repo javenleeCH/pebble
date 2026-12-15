@@ -1265,6 +1265,260 @@ pub fn cmd_lock(args: &[String], out: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// ---------- compile / run --backend aot（ch30）----------
+
+/// `compile.json`——AOT 编译产物的元数据（被审对象从 plan.sql 换成 exe）。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct CompileRecord {
+    pub compile_version: u32,
+    /// 已审计划的 HIR 哈希（exe 内嵌同一份字节）
+    pub hir_hash: String,
+    pub manifest_hash: String,
+    /// exe 路径（相对 build 目录）
+    pub exe_path: String,
+    /// exe 内容哈希——`run --backend aot` 的 receipt 用它作 submitted_artifact_hash
+    pub exe_hash: String,
+    pub expr_count: usize,
+    pub backend: BackendIdentity,
+}
+
+impl CompileRecord {
+    pub const COMPILE_VERSION: u32 = 1;
+}
+
+/// `pebble compile <src>`：build → AOT 编译 → 链接出 exe → 写 compile.json。
+///
+/// 需要 `--features mlir-jit`（AOT 走同一份 IR 生成器）。exe 嵌入 canonical.hir
+/// 并自报计划哈希；`run --backend aot` 用 compile.json 的 exe_hash 绑定回执。
+pub fn cmd_compile(
+    src: &Path,
+    locks: &Path,
+    out_dir: &Path,
+    pin_duckdb: Option<String>,
+    quota_rows: Option<u64>,
+) -> Result<CompileSummary, String> {
+    #[cfg(not(feature = "mlir-jit"))]
+    {
+        let _ = (src, locks, out_dir, pin_duckdb, quota_rows);
+        Err(
+            "此 pebble 二进制未启用 mlir-jit feature——AOT 编译需要 MLIR C 库：\
+             cargo build -p pebble-driver --features mlir-jit"
+                .into(),
+        )
+    }
+    #[cfg(feature = "mlir-jit")]
+    {
+        let summary = cmd_build(src, locks, out_dir, pin_duckdb, quota_rows)
+            .map_err(|f| format!("build 失败：{}", f.report))?;
+
+        // 1. 读 canonical.hir → PhysicalPlan
+        let hir_bytes = std::fs::read(out_dir.join("canonical.hir"))
+            .map_err(|e| format!("读取 canonical.hir 失败: {e}"))?;
+        let hir = pebble_hir::canonical::canonical_hir(&hir_bytes)
+            .map_err(|e| format!("canonical.hir 解析失败: {e}"))?;
+        let plan = pebble_hir::lower_to_physical(&hir);
+
+        // 2. AOT 编译（.o + shim + 嵌入的 canonical.hir）
+        let aot_dir = out_dir.join("aot");
+        let art = pebble_mlir::aot_compile::compile_pipeline(
+            &plan,
+            &hir_bytes,
+            &summary.hir_hash,
+            &aot_dir,
+        )?;
+
+        // 3. 链接（rustc 直驱）
+        let target_dir = std::env::var("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("target"));
+        let debug = target_dir.join("debug");
+        let runtime_rlib = newest_runtime_rlib(&debug).ok_or_else(|| {
+            "未找到 pebble-runtime rlib（target/debug 或 build/pebble-runtime/*/out）——\
+             先 cargo build -p pebble-runtime"
+                .to_string()
+        })?;
+        let mut search_dirs = vec![debug.clone()];
+        collect_out_dirs(&debug.join("build"), &mut search_dirs);
+        let exe = aot_dir.join(if cfg!(windows) {
+            "pipeline.exe"
+        } else {
+            "pipeline"
+        });
+        pebble_mlir::aot_compile::link_pipeline(
+            &art,
+            Path::new("."),
+            &search_dirs,
+            &runtime_rlib,
+            &exe,
+        )?;
+
+        // 4. compile.json
+        let exe_hash = hash_file(&exe);
+        let record = CompileRecord {
+            compile_version: CompileRecord::COMPILE_VERSION,
+            hir_hash: summary.hir_hash.clone(),
+            manifest_hash: summary.manifest_hash.clone(),
+            exe_path: exe
+                .strip_prefix(out_dir)
+                .unwrap_or(&exe)
+                .to_string_lossy()
+                .to_string(),
+            exe_hash,
+            expr_count: art.expr_count,
+            backend: BackendIdentity {
+                name: "aot".into(),
+                version: COMPILER_VERSION.to_string(),
+            },
+        };
+        write_atomic(
+            &out_dir.join("compile.json"),
+            &serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| format!("写出 compile.json 失败: {e}"))?;
+
+        Ok(CompileSummary {
+            out_dir: out_dir.to_path_buf(),
+            exe_path: exe,
+            record,
+        })
+    }
+}
+
+pub struct CompileSummary {
+    pub out_dir: PathBuf,
+    pub exe_path: PathBuf,
+    pub record: CompileRecord,
+}
+
+/// 根拷贝 + `build/pebble-runtime/<hash>/out` 变体里，取 mtime 最新的 rlib
+/// （与 ch20 的 AOT 测试同一套定位逻辑）。
+#[cfg(feature = "mlir-jit")]
+fn newest_runtime_rlib(debug: &Path) -> Option<PathBuf> {
+    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let root = debug.join("libpebble_runtime.rlib");
+    if let Ok(m) = std::fs::metadata(&root).and_then(|meta| meta.modified()) {
+        candidates.push((m, root));
+    }
+    if let Ok(hashes) = std::fs::read_dir(debug.join("build").join("pebble-runtime")) {
+        for h in hashes.flatten() {
+            let rlib = h.path().join("out").join(format!(
+                "libpebble_runtime-{}.rlib",
+                h.path().file_name().and_then(|n| n.to_str()).unwrap_or("")
+            ));
+            if let Ok(m) = std::fs::metadata(&rlib).and_then(|meta| meta.modified()) {
+                candidates.push((m, rlib));
+            }
+        }
+    }
+    candidates.sort();
+    candidates.pop().map(|(_, p)| p)
+}
+
+/// 收集 build/ 下全部 `out` 目录（两种布局形态都收）。
+#[cfg(feature = "mlir-jit")]
+fn collect_out_dirs(build: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(pkgs) = std::fs::read_dir(build) else {
+        return;
+    };
+    for pkg in pkgs.flatten() {
+        let p = pkg.path();
+        if p.join("out").is_dir() {
+            out.push(p.join("out"));
+        }
+        if let Ok(hashes) = std::fs::read_dir(&p) {
+            for h in hashes.flatten() {
+                let o = h.path().join("out");
+                if o.is_dir() {
+                    out.push(o);
+                }
+            }
+        }
+    }
+}
+
+/// `pebble run <build_dir> --backend aot`：跑 compile 产出的 exe，写回执。
+///
+/// 被审对象是 **exe**（receipt.submitted_artifact_hash = compile.json 的 exe_hash）；
+/// exe 自报的计划哈希与 manifest 的 hir_hash 互相印证。
+pub fn cmd_run_aot(build_dir: &Path) -> Result<RunOutcome, String> {
+    let manifest: ExecutionManifest = load_json(&build_dir.join("manifest.json"))?;
+    let manifest_hash = format!("sha256:{}", manifest.compute_hash());
+    let record: CompileRecord = load_json(&build_dir.join("compile.json"))?;
+
+    if let Some(outcome) = reject_semantics_mismatch(build_dir, &manifest, &manifest_hash) {
+        return Ok(outcome);
+    }
+
+    // TOCTOU：exe 内容哈希必须等于 compile.json 记录的（防 exe 被换）
+    let exe = build_dir.join(&record.exe_path);
+    let actual = hash_file(&exe);
+    if actual != record.exe_hash {
+        let receipt = failed_receipt(
+            &manifest,
+            &manifest_hash,
+            &actual,
+            RunCode::IoFailure,
+            "exe 与 compile.json 记录的哈希不一致（exe 被篡改或重新编译过）",
+        );
+        return write_receipt(build_dir, receipt, false, None);
+    }
+
+    // exe 自报的计划哈希必须等于 manifest 的 hir_hash（exe 嵌入的是已审计划）
+    let data_file = manifest
+        .dataset_identities
+        .iter()
+        .find_map(|ds| ds.data_file.clone())
+        .ok_or("manifest 无数据定位")?;
+    let output = Command::new(&exe)
+        .arg(&data_file)
+        .output()
+        .map_err(|e| format!("启动 exe 失败 {}: {e}", exe.display()))?;
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+
+    if !output.status.success() {
+        let receipt = failed_receipt(
+            &manifest,
+            &manifest_hash,
+            &record.exe_hash,
+            RunCode::IoFailure,
+            &format!("exe 执行失败: {stderr}"),
+        );
+        return write_receipt(build_dir, receipt, false, None);
+    }
+
+    // exe 自报的 plan_hash 必须与已审 manifest 一致
+    if !stderr.contains(&record.hir_hash) {
+        let receipt = failed_receipt(
+            &manifest,
+            &manifest_hash,
+            &record.exe_hash,
+            RunCode::IoFailure,
+            &format!(
+                "exe 自报的计划哈希与 compile.json 不一致（stderr: {stderr}）——exe 嵌入的不是已审计划"
+            ),
+        );
+        return write_receipt(build_dir, receipt, false, None);
+    }
+
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    let summary = format!(
+        "{} 行结果：\n{}",
+        lines.len().saturating_sub(1),
+        stdout.trim_end()
+    );
+    let receipt = ExecutionReceipt {
+        receipt_version: ExecutionReceipt::RECEIPT_VERSION,
+        manifest_hash,
+        submitted_artifact_hash: record.exe_hash.clone(),
+        actual_engine: record.backend.clone(),
+        input_validation: Vec::new(),
+        status: ExecutionStatus::Ok,
+        output_summary: Some(summary.clone()),
+    };
+    write_receipt(build_dir, receipt, true, Some(summary))
+}
+
 // 供测试使用的小工具
 pub fn default_out_dir(src: &Path) -> PathBuf {
     let stem = src

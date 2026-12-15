@@ -49,7 +49,7 @@ fn build_and_run_aot(plan: &pebble_hir::PhysicalPlan, canonical: &[u8], tag: &st
         .unwrap_or_else(|_| std::env::temp_dir().join("pebble-aot-it").join(tag));
     let _ = std::fs::remove_dir_all(&out_dir);
 
-    let art = compile_pipeline(plan, canonical, &out_dir).expect("AOT 编译");
+    let art = compile_pipeline(plan, canonical, "sha256:test", &out_dir).expect("AOT 编译");
 
     // rlib 定位：本测试由 cargo 构建——pebble-runtime 及传递依赖都在 target 里。
     // 新布局有两种形态：`build/<pkg>/<hash>/out` 与 `build/<pkg>-<hash>/out`

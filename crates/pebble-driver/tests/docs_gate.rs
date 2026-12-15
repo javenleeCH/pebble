@@ -53,6 +53,7 @@ const CHAPTERS: &[&str] = &[
     "ch27-行级算子进IR.md",
     "ch28-聚合状态机进IR.md",
     "ch29-sort-take与print.md",
+    "ch30-pebble-compile与证据链收口.md",
     "appendix-ci-发布门禁.md",
 ];
 
@@ -195,6 +196,8 @@ fn tutorial_referenced_assets_exist() {
         "crates/pebble-mlir/src/agg.rs",
         // ch29：sort/take 接入批函数与 print 落 stdout
         "crates/pebble-driver/tests/batch_pipeline.rs",
+        // ch30：pebble compile 与证据链收口
+        "crates/pebble-driver/tests/compile_aot.rs",
         "crates/pebble-mlir/src/jit_engine.rs",
         "crates/pebble-mlir/tests/jit_pipeline.rs",
         // ch20：AOT 骨架——.o 落盘、pebble-runtime、rustc 直驱链接
@@ -225,6 +228,8 @@ fn tutorial_referenced_assets_exist() {
         "crates/pebble-mlir/src/agg.rs",
         // ch29：sort/take 接入批函数与 print 落 stdout
         "crates/pebble-driver/tests/batch_pipeline.rs",
+        // ch30：pebble compile 与证据链收口
+        "crates/pebble-driver/tests/compile_aot.rs",
         "crates/pebble-driver/tests/differential.rs",
         "crates/pebble-parser/tests/recovery.rs",
         "crates/pebble-driver/tests/diagnostics.rs",
