@@ -342,32 +342,13 @@ pub fn run_plan(
     execute_plan_with(engine, plan, &crate::exec::single_source(plan, csv_text)?)
 }
 
-/// 结果渲染为 CSV 文本（含表头；null 渲染为 `null`）。
+/// 结果渲染为 CSV 文本（含表头）——**与 write 终端同一条渲染规则**
+/// （[`crate::csv_out::render_csv_duckdb`]）：null → 裸空、空串 → `""`、
+/// 含 `,`/`"`/换行的字符串加引号（ch24 与 DuckDB 逐字节对拍定下的约定）。
 ///
-/// 差分测试用同一函数渲染三方结果——渲染本身不是被差分对象，格式自洽即可。
+/// exe 的 stdout 必须与 native 路径的输出摘要逐字一致——2026-12-18 的全量
+/// AOT 巡检抓到过这里的分歧（旧实现把 null 打成 `null` 字面量，native 打裸空，
+/// fusion_demo 逐字节对拍当场破）。
 pub fn render_csv(result: &NativeResult) -> String {
-    let mut out = String::new();
-    let header: Vec<&str> = result
-        .columns
-        .iter()
-        .map(|(_, name)| name.as_str())
-        .collect();
-    out.push_str(&header.join(","));
-    out.push('\n');
-    for row in &result.rows {
-        let cells: Vec<String> = result
-            .columns
-            .iter()
-            .map(|(fid, _)| match row.get(fid) {
-                Some(Value::I64(v)) => v.to_string(),
-                Some(Value::F64(v)) => v.to_string(),
-                Some(Value::Bool(b)) => b.to_string(),
-                Some(Value::Str(s)) => s.clone(),
-                Some(Value::Null) | None => "null".to_string(),
-            })
-            .collect();
-        out.push_str(&cells.join(","));
-        out.push('\n');
-    }
-    out
+    crate::csv_out::render_csv_duckdb(result)
 }

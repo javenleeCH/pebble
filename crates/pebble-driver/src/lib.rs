@@ -917,6 +917,13 @@ fn run_duckdb_capture_status(
         .arg("-batch")
         .arg("-csv")
         .arg("-noheader")
+        // null → 裸空：CLI 的 csv 模式默认打 `NULL` 字面量，而 CSV 约定
+        // （ch24，与 COPY TO 逐字节对拍定下）是裸空、空串 `""`。native/aot/
+        // write 三条路径都按约定渲染——duckdb 路径曾是唯一的异类（2026-12-18
+        // 全量 AOT 巡检抓到，此前测试数据无 null 一直没暴露）。flag 只改
+        // 输出渲染，不碰提交的 SQL 脚本（回执哈希不受影响）。
+        .arg("-nullvalue")
+        .arg("")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1444,6 +1451,14 @@ pub fn cmd_run_aot(build_dir: &Path) -> Result<RunOutcome, String> {
     let manifest: ExecutionManifest = load_json(&build_dir.join("manifest.json"))?;
     let manifest_hash = format!("sha256:{}", manifest.compute_hash());
     let record: CompileRecord = load_json(&build_dir.join("compile.json"))?;
+
+    // M2：与 duckdb/native/native-jit 路径同一句话——AOT 不因为「执行者是 exe」
+    // 就豁免签名提示（巡检抓到过 aot 路径漏打这条警告的不一致）
+    if manifest.signature.is_empty() {
+        println!(
+            "[警告] manifest 未签名：证据链只有一致性，没有真实性（先 `pebble sign` 再 run 可消除）"
+        );
+    }
 
     if let Some(outcome) = reject_semantics_mismatch(build_dir, &manifest, &manifest_hash) {
         return Ok(outcome);

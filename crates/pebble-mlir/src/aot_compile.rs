@@ -37,8 +37,10 @@ use std::path::{Path, PathBuf};
 
 /// 编译产物：一个可链接的 AOT 目录。
 pub struct AotArtifact {
-    /// 查询专属机器码（宿主对象文件）
-    pub object_path: PathBuf,
+    /// 查询专属机器码（宿主对象文件）。**纯字段程序（表达式集为空）没有
+    /// 机器码**：`None` 时 shim 不含 extern 声明，链接也不传 `-Clink-arg`——
+    /// exe 只剩骨架与数据搬运，照样执行、照样差分。
+    pub object_path: Option<PathBuf>,
     /// 生成的 shim 源码（extern 声明 + 元数据表 + main）
     pub shim_path: PathBuf,
     /// 复制进输出目录的 canonical HIR（exe 经 include_bytes! 嵌入）
@@ -72,29 +74,39 @@ pub fn compile_pipeline(
         .collect::<Result<Vec<_>, _>>()?;
     let expr_count = codes.len();
 
-    // 2. 多函数模块 → 降级 → dump 成宿主对象文件
-    let funcs: Vec<String> = codes.iter().map(|c| c.func_text.clone()).collect();
-    let text = module_text(&funcs);
-    let object_path = out_dir.join("query.o");
-    let object_path_str = object_path
-        .to_str()
-        .ok_or_else(|| format!("对象路径非 UTF-8: {}", object_path.display()))?
-        .to_string();
-    let dump_path = object_path.clone();
-    with_lowered_module(&text, |module| {
-        // enable_object_dump=true：允许引擎把编译产物落盘。
-        // 顺便：引擎创建即完成翻译——这里等于「翻译一次，两头用」的活体。
-        let engine = melior::ExecutionEngine::new(module, 2, &[], true, false)
-            .map_err(|e| format!("AOT ExecutionEngine 创建失败: {e:?}"))?;
-        engine.dump_to_object_file(dump_path.to_str().expect("路径转 UTF-8"));
-        Ok(())
-    })?;
-    if !object_path.exists() {
-        return Err(format!(
-            "query.o 未生成：{}（dump_to_object_file 静默失败——MLIR 工具链异常？）",
-            object_path_str
-        ));
-    }
+    // 2. 多函数模块 → 降级 → dump 成宿主对象文件。
+    //
+    //    **纯字段程序跳过整个机器码环节**（expr_sites 为空——distinct/纯投影/
+    //    纯字段排序键这类程序没有可编的表达式）：MLIR 的 dumpToObjectFile 在
+    //    对象缓存为空时是空指针解引用（SimpleObjectCache 直接崩，不是报错）
+    //    ——2026-12-18 全量 AOT 巡检里 04_select_distinct 的编译崩溃。
+    //    省掉 .o 不减损证据链：exe 的被审对象本来就是整颗 exe（哈希绑回执）。
+    let object_path = if codes.is_empty() {
+        None
+    } else {
+        let funcs: Vec<String> = codes.iter().map(|c| c.func_text.clone()).collect();
+        let text = module_text(&funcs);
+        let object_path = out_dir.join("query.o");
+        let object_path_str = object_path
+            .to_str()
+            .ok_or_else(|| format!("对象路径非 UTF-8: {}", object_path.display()))?
+            .to_string();
+        let dump_path = object_path.clone();
+        with_lowered_module(&text, |module| {
+            // enable_object_dump=true：允许引擎把编译产物落盘。
+            // 顺便：引擎创建即完成翻译——这里等于「翻译一次，两头用」的活体。
+            let engine = melior::ExecutionEngine::new(module, 2, &[], true, false)
+                .map_err(|e| format!("AOT ExecutionEngine 创建失败: {e:?}"))?;
+            engine.dump_to_object_file(dump_path.to_str().expect("路径转 UTF-8"));
+            Ok(())
+        })?;
+        if !object_path.exists() {
+            return Err(format!(
+                "query.o 未生成：{object_path_str}（dump_to_object_file 静默失败——MLIR 工具链异常？）"
+            ));
+        }
+        Some(object_path)
+    };
 
     // 3. 生成 shim + 复制 canonical.hir
     let shim_path = out_dir.join("pipeline.rs");
@@ -136,8 +148,11 @@ pub fn link_pipeline(
         "-o".into(),
         out_exe.display().to_string(),
         format!("--extern=pebble_runtime={}", runtime_rlib.display()),
-        format!("-Clink-arg={}", art.object_path.display()),
     ];
+    // 纯字段程序没有 query.o——不传对象参数，链接照常（exe 只有 runtime）
+    if let Some(obj) = &art.object_path {
+        lines.push(format!("-Clink-arg={}", obj.display()));
+    }
     for dir in search_dirs {
         lines.push(format!("-Ldependency={}", dir.display()));
     }

@@ -502,3 +502,14 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 - 诚实边界：AOT 只吃一个 CSV 参数（多源 join 未接）；exe 不做数据 TOCTOU（那是宿主 `run` 的职责）；`compile` 需要 `--features mlir-jit`；exe 依赖本机 rustc 与 rlib，不跨机器。
 
 **M4-AOT 形态至此完整**：同一份 canonical HIR，四条执行路径（DuckDB SQL / Rust 解释器 / MLIR JIT / AOT exe），三方差分；表达式、行循环、聚合状态机都已进机器码（ch26–ch28），证据链覆盖到 exe 本身。
+
+### 7.19 全量 AOT 巡检与三处修复（2026-12-18）
+
+**巡检范围**：examples 7 个样例 + codegen fixtures 3 个，逐一 `pebble compile` → `run --backend aot` → 与 native 逐行对照。修复三处真实问题（`compile_aot` 新增纯字段程序与 null/空串渲染两项回归测试）：
+
+- **空表达式集崩溃**：纯字段程序（distinct/纯投影/纯字段排序键，`expr_sites` 为空）走到 `dump_to_object_file` 是 SimpleObjectCache 的空指针解引用——04_select_distinct **编译即崩**（不是报错）。修复：空集跳过整个机器码环节——无 `query.o`、无 extern 声明、链接不传 `-Clink-arg`；exe 只剩骨架与数据搬运，证据链不受损（AOT 的被审对象本来就是整颗 exe）。
+- **exe 的 null 渲染分歧**：stdout 把 null 打成 `null` 字面量，而 native/write 按 ch24 的 CSV 约定打裸空——逐字节对拍当场破（fusion_demo 实测：`5,c2,null` vs `5,c2,`）。修复：`render_csv` 委托 `csv_out::render_csv_duckdb`（null → 裸空、空串 → `""`、分隔符转义——渲染规则单一事实源）。
+- **DuckDB run 路径的 null 渲染**：CLI `-csv` 模式默认打 `NULL` 字面量，与 CSV 约定不符——此前测试数据无 null，一直没暴露。修复：`duckdb -nullvalue ''`（flag 只改输出渲染，不碰提交的 SQL 脚本，回执的提交哈希不受影响）。
+- 附带：`run --backend aot` 补上未签名 manifest 警告（与 duckdb/native/native-jit 路径同一句话——AOT 不因「执行者是 exe」豁免签名提示）。
+
+巡检结论（诚实）：**AOT 机器链路在全部可运行程序上验证通过**（00_m0_revenue、cast/fusion/having fixtures、新增纯字段回归——编译、链接、双哈希核对、输出逐字一致）。五个样例的败因在数据与子集边界，非 AOT 缺陷：01/03 是字符串表达式子集（拼接、字符串结果的 if——ch25 诚实边界，编译期诚实报错）；02/04/05 引用的 parquet 数据文件不在仓库（native/aot 的扫描本就只支持 CSV，这些是 DuckDB 路径专属样例——可后续补 parquet fixtures 让其 DuckDB 路径可跑）；06 是 memory 表（数据来自宿主注册，DAG 场景）。

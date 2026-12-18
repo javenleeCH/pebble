@@ -481,8 +481,10 @@ fn fused_layers_match_a_plain_calculation_when_duckdb_present() {
         .iter()
         .filter(|r| r[1] == "paid")
         .map(|r| {
+            // 巡检修复（2026-12-18）：duckdb 路径补 `-nullvalue ''` 后，null 与
+            // native/aot/write 同一条 CSV 约定——裸空（不再是 `NULL` 字面量）
             let doubled = if r[2].is_empty() {
-                "NULL".to_string()
+                String::new()
             } else {
                 (r[2].parse::<i64>().unwrap() * 2).to_string()
             };
