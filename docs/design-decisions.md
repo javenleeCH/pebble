@@ -512,4 +512,6 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 - **DuckDB run 路径的 null 渲染**：CLI `-csv` 模式默认打 `NULL` 字面量，与 CSV 约定不符——此前测试数据无 null，一直没暴露。修复：`duckdb -nullvalue ''`（flag 只改输出渲染，不碰提交的 SQL 脚本，回执的提交哈希不受影响）。
 - 附带：`run --backend aot` 补上未签名 manifest 警告（与 duckdb/native/native-jit 路径同一句话——AOT 不因「执行者是 exe」豁免签名提示）。
 
-巡检结论（诚实）：**AOT 机器链路在全部可运行程序上验证通过**（00_m0_revenue、cast/fusion/having fixtures、新增纯字段回归——编译、链接、双哈希核对、输出逐字一致）。五个样例的败因在数据与子集边界，非 AOT 缺陷：01/03 是字符串表达式子集（拼接、字符串结果的 if——ch25 诚实边界，编译期诚实报错）；02/04/05 引用的 parquet 数据文件不在仓库（native/aot 的扫描本就只支持 CSV，这些是 DuckDB 路径专属样例——可后续补 parquet fixtures 让其 DuckDB 路径可跑）；06 是 memory 表（数据来自宿主注册，DAG 场景）。
+巡检结论（诚实）：**AOT 机器链路在全部可运行程序上验证通过**（00_m0_revenue、cast/fusion/having fixtures、新增纯字段回归——编译、链接、双哈希核对、输出逐字一致）。五个样例的败因在数据与子集边界，非 AOT 缺陷：01/03 是字符串表达式子集（拼接、字符串结果的 if——ch25 诚实边界，编译期诚实报错）；06 是 memory 表（数据来自宿主注册，DAG 场景）。
+
+**parquet fixtures 补齐（同日）**：`users.parquet` / `orders.parquet` 数据集入库（仓库根，匹配 locks 的 schema；`.gitattributes` 标记 binary 防行尾转换）。数据是**手工验算过的**——null amount、无匹配用户的孤儿订单（uid=9）、重复城市，每个语义分叉都有对应行。`parquet_examples.rs` 钉住 01/02/04/05 的 DuckDB 端到端：distinct/分组统计/join+having+write/字符串拼接+write，写出文件逐字节断言。native/aot/jit 对 parquet 扫描仍只支持 CSV（这些样例是 DuckDB 路径专属——诚实边界不变）。

@@ -1,0 +1,2 @@
+# parquet 是二进制：禁止任何行尾/编码转换（checkout 不得碰它一个字节）
+*.parquet binary
