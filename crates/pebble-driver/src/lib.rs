@@ -1335,17 +1335,37 @@ pub fn cmd_compile(
         )?;
 
         // 3. 链接（rustc 直驱）
+        //
+        // rlib 的 profile 必须与当前二进制一致：release 构建的 pebble 链 release
+        // runtime——否则 exe 里的骨架与 CSV 解析跑在未优化代码上（性能基线
+        // 实测 2.7 倍慢，2026-12-19 bench.ps1 抓的）；首选 profile 里没有 rlib
+        // （只构建过另一种）时退回另一种。只用选中的 profile 做搜索——
+        // 两种 profile 同时进 -L 会让同名 crate 出现两个候选。
         let target_dir = std::env::var("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("target"));
-        let debug = target_dir.join("debug");
-        let runtime_rlib = newest_runtime_rlib(&debug).ok_or_else(|| {
-            "未找到 pebble-runtime rlib（target/debug 或 build/pebble-runtime/*/out）——\
-             先 cargo build -p pebble-runtime"
+        let preferred = target_dir.join(if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        });
+        let fallback = target_dir.join(if cfg!(debug_assertions) {
+            "release"
+        } else {
+            "debug"
+        });
+        let profile_dir = if newest_runtime_rlib(&preferred).is_some() {
+            preferred
+        } else {
+            fallback
+        };
+        let runtime_rlib = newest_runtime_rlib(&profile_dir).ok_or_else(|| {
+            "未找到 pebble-runtime rlib（target/{debug,release} 或 \
+             build/pebble-runtime/*/out）——先 cargo build -p pebble-runtime"
                 .to_string()
         })?;
-        let mut search_dirs = vec![debug.clone()];
-        collect_out_dirs(&debug.join("build"), &mut search_dirs);
+        let mut search_dirs = vec![profile_dir.clone()];
+        collect_out_dirs(&profile_dir.join("build"), &mut search_dirs);
         let exe = aot_dir.join(if cfg!(windows) {
             "pipeline.exe"
         } else {

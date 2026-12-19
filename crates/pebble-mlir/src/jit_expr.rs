@@ -57,7 +57,13 @@ pub struct JitExpr {
     params: Vec<ParamKind>,
     /// 字符串字面量的本体——保活，JIT 调用期间 ptr 必须有效
     string_literals: Vec<String>,
+    /// 引擎持有模块与符号表——`packed_fn` 指向的机器码由它保活（Rust 侧
+    /// 不再读它，但指针的生命周期属于引擎；drop 顺序保证 engine 后于
+    /// packed_fn 的最后一次使用被释放——同 struct 内字段按声明序 drop）
+    #[allow(dead_code)]
     engine: melior::ExecutionEngine,
+    /// packed 包装的直调指针（编译期经 `lookup("_mlir_jit_expr")` 解析一次）
+    packed_fn: PackedFn,
     /// 表达式静态结果类型（决定解包方式）
     result_base: BaseType,
 }
@@ -1046,6 +1052,9 @@ pub(crate) fn with_lowered_module<T>(
 
 // ---------- 对外：编译 + 调用 ----------
 
+/// packed 包装的函数指针类型（`_mlir_<name>` 符号：单参数指针数组）。
+pub type PackedFn = unsafe extern "C" fn(*mut *mut ());
+
 impl JitExpr {
     /// 编译一个表达式：THirExpr → MLIR 文本 → IR → LLVM 方言 → 机器码。
     pub fn compile(expr: &THirExpr) -> Result<Self, String> {
@@ -1055,10 +1064,20 @@ impl JitExpr {
             melior::ExecutionEngine::new(module, 2, &[], false, false)
                 .map_err(|e| format!("ExecutionEngine 创建失败: {e:?}"))
         })?;
+        // 编译期一次解析 packed 包装的地址，逐行直调——`invoke_packed`
+        // 每次调用都按**函数名字符串**查符号表，1M 行的管道把它放大成
+        // 2.2 倍的总时长（2026-12-19 bench.ps1 实测；AOT 的 shim 从第一天
+        // 就是直调函数指针，同一份 IR 两条路径差出的就是这层查表）。
+        let raw = engine.lookup("_mlir_jit_expr");
+        if raw.is_null() {
+            return Err("MLIR 引擎未导出 _mlir_jit_expr packed 符号（工具链行为变化？）".into());
+        }
+        let packed_fn: PackedFn = unsafe { std::mem::transmute(raw) };
         Ok(Self {
             params: code.params,
             string_literals: code.literals,
             engine,
+            packed_fn,
             result_base: code.result_base,
         })
     }
@@ -1070,11 +1089,7 @@ impl JitExpr {
     pub fn eval_row(&self, row: &Row) -> Result<Value, String> {
         let literals: Vec<&str> = self.string_literals.iter().map(|s| s.as_str()).collect();
         let mut buf = marshal(&self.params, &literals, row)?;
-        unsafe {
-            self.engine
-                .invoke_packed("jit_expr", buf.slots_with_result())
-                .map_err(|e| format!("invoke_packed 失败: {e:?}"))?;
-        }
+        unsafe { buf.call(self.packed_fn) };
         unmarshal(buf.take_result(), self.result_base)
     }
 }

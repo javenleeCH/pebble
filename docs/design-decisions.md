@@ -515,3 +515,7 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 巡检结论（诚实）：**AOT 机器链路在全部可运行程序上验证通过**（00_m0_revenue、cast/fusion/having fixtures、新增纯字段回归——编译、链接、双哈希核对、输出逐字一致）。五个样例的败因在数据与子集边界，非 AOT 缺陷：01/03 是字符串表达式子集（拼接、字符串结果的 if——ch25 诚实边界，编译期诚实报错）；06 是 memory 表（数据来自宿主注册，DAG 场景）。
 
 **parquet fixtures 补齐（同日）**：`users.parquet` / `orders.parquet` 数据集入库（仓库根，匹配 locks 的 schema；`.gitattributes` 标记 binary 防行尾转换）。数据是**手工验算过的**——null amount、无匹配用户的孤儿订单（uid=9）、重复城市，每个语义分叉都有对应行。`parquet_examples.rs` 钉住 01/02/04/05 的 DuckDB 端到端：distinct/分组统计/join+having+write/字符串拼接+write，写出文件逐字节断言。native/aot/jit 对 parquet 扫描仍只支持 CSV（这些样例是 DuckDB 路径专属——诚实边界不变）。
+
+### 7.20 性能基线（2026-12-19）
+
+**首次量化**（`scripts/bench.ps1`，1M 行确定性数据，报告见 `docs/benchmark-2026-12-19.md`）：DuckDB 全场领先 2.6–4 倍——瓶颈是 `read_csv → BTreeMap` 行式物化（三引擎共用），不是表达式层。两个结构性发现：**杀手级 Demo 的形状碰不到批函数机器码**——`chain_has_string` 按整表列拒绝（字符串表上的数值查询也逐行），聚合批只认「聚合直接接终端」（having/select/sort/take 在后即拒）；命中的形状里机器码赢 16–19%（W3 行链批 / W5 聚合批，经探针验证命中状态）。测基准当天顺手修掉两个真性能 bug：`cmd_compile` 一律链 debug rlib（release exe 慢 2.7 倍——按 `cfg!(debug_assertions)` 匹配 profile）；`invoke_packed` 按行字符串查符号表（1M 行放大成 2.2 倍——编译期解析 packed 指针直调，差分全绿）。AOT 与解释器端到端打平：证据链的代价在毫秒级；AOT 的价值在摊销编译，不在引擎加速（逐行路径上编组开销 ≈ 解释开销）。下一步杠杆按性价比：列裁剪下推进批判定 → 聚合批接 post-agg 算子链 → AOT shim 批化 → 列式内存布局。
