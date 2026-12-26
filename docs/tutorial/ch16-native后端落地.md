@@ -26,7 +26,6 @@ ch15 证明了 native 求值器的**语义正确性**（差分通过），但结
 | 执行者 | DuckDB 引擎 | Rust 解释器（ch15） |
 | 引擎版本 | DuckDB 自报版本 | Pebble 编译器版本 |
 | TOCTOU | ✅ 同 | ✅ 同 |
-| 签名检查 | ✅ 同 | ✅ 同 |
 
 `cmd_run_native` 的执行链：
 
@@ -35,7 +34,7 @@ canonical.hir → 反序列化 → Hir → 哈希核对(manifest.hir_hash)
   → lower_to_physical → PhysicalPlan → 读 CSV → execute_plan → 输出
 ```
 
-关键点：**输入是 canonical.hir**（审计工件），不是 `plan.sql`——native 后端消费的是 HIR 本身，这与 verifier 的读取路径一致。
+关键点：**输入是 canonical.hir**（审计工件），不是 `plan.sql`——native 后端消费的是 HIR 本身；这与 native/JIT/AOT 的读取路径一致，也沿用了原独立 verifier 的读取接口。
 
 ### 实时差分：两条独立代码链的实时比对
 
@@ -90,10 +89,10 @@ cargo test -p pebble-driver --test realtime_diff -- --nocapture
 - **HashJoin 仍未实现**：M0 demo 不含 join；`--backend native` 对含 join 的流水线会报错（诚实拒绝，不静默跳过）；
 - **单数据源**：native 路径读取第一个有 `data_file` 的源——多源（join 右表）未处理；
 - **无 f64 预检**：DuckDB 路径有 RUN-001 预检（数据含 NaN/∞ 拒绝）；native 路径的 CSV 解析器已过滤非有限值；
-- **receipt 的 submitted_artifact_hash 用 hir_hash**：与 DuckDB 路径的 artifact_hash 含义不同（输入是 HIR 不是 SQL），verifier 暂不区分——多后端 receipt 语义是后续设计题。
+- **receipt 的 submitted_artifact_hash 用 hir_hash**：与 DuckDB 路径的 artifact_hash 含义不同（输入是 HIR 不是 SQL），`verify` 暂不区分——多后端 receipt 语义是后续设计题。
 
 ## 练习
 
 1. **多源读取**：改造 `cmd_run_native` 支持从 manifest.dataset_identities 读取多个数据文件（join 的左右表各一个）。
-2. **receipt 后端标识**：verifier 检查 `receipt.actual_engine.name` 与 manifest 的 backend 一致——`native-rust` 与 `duckdb-sql` 的 receipt 应走不同的核对路径。设计这个分支。
+2. **receipt 后端标识**：核验时检查 `receipt.actual_engine.name` 与 manifest 的 backend 一致——`native-rust` 与 `duckdb-sql` 的 receipt 应走不同的核对路径。设计这个分支。
 3. **实时差分扩展**：用 `tests/fixtures/codegen/` 的样例（having_demo、cast_demo）做实时差分——cast 和 having 的语义在 native 端正确吗？

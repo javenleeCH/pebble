@@ -35,7 +35,6 @@ const CHAPTERS: &[&str] = &[
     "ch09-语义层错误恢复.md",
     "ch10-codegen融合.md",
     "ch11-having与cast.md",
-    "ch12-签名与verifier.md",
     "ch13-资源配额.md",
     "ch14-mlir初探.md",
     "ch15-native执行与差分.md",
@@ -163,12 +162,6 @@ fn tutorial_referenced_assets_exist() {
         "tests/data/strings.csv",
         "tests/locks/casts_csv.lock.json",
         "tests/locks/strings_csv.lock.json",
-        // ch12：签名与独立 verifier
-        "crates/pebble-hir/src/sign.rs",
-        "crates/pebble-verifier/Cargo.toml",
-        "crates/pebble-verifier/src/lib.rs",
-        "crates/pebble-verifier/src/main.rs",
-        "crates/pebble-verifier/tests/verifier.rs",
         // ch13：资源配额与威胁模型
         "crates/pebble-driver/src/budget.rs",
         "crates/pebble-driver/tests/budget.rs",

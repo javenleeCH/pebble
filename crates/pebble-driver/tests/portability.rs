@@ -1,9 +1,9 @@
 //! 跨平台可复核性：数据定位符的书写差异不得改变 HIR / manifest 的哈希。
 //!
-//! 背景：pebble 的证据链是「源码 → canonical HIR → 哈希 → 签名 → 回执」。
+//! 背景：pebble 的证据链是「源码 → canonical HIR → 哈希 → 回执」。
 //! locator 会进 canonical 字节，也就是会进哈希。若 `tests\data\orders.csv`
 //! 与 `tests/data/orders.csv` 哈希不同，同一份逻辑在 Windows 上构建、在 Linux 上复核
-//! 就会验签失败——这不是攻击，是平台差异，但它同样会让证据链失效。
+//! 就会核对失败——这不是攻击，是平台差异，但它同样会让证据链失效。
 //!
 //! 本文件钉住三件事：
 //! 1. 语义层：不同书写 → 同一份 canonical HIR、同一个 hir_hash；

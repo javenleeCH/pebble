@@ -8,7 +8,6 @@ members = [
     "crates/pebble-duckdb",
     "crates/pebble-latex",
     "crates/pebble-driver",
-    "crates/pebble-verifier",
     "crates/pebble-runtime",
     "crates/pebble-mlir",
 ]

@@ -23,7 +23,7 @@ Pebble 不与 DuckDB 比速度、不与 Polars 比算子数量，也不宣称哈
 
 - **首要用户**：需要在数据平台中接受并执行受限用户变换的低代码/数据产品厂商。
 - **溢价用户**：需要可审计、可复现数据管线的受监管团队。
-- **产品形态**：编译器库 + Schema/策略校验 + 可插拔多后端适配器（DuckDB 先行）+ 受控宿主 SDK + 证据工件 + 独立 verifier。
+- **产品形态**：编译器库 + Schema/策略校验 + 可插拔多后端适配器（DuckDB 先行）+ 受控宿主 SDK + 证据工件。（原 M2 审批签名与独立 verifier 于 2026-12-26 移至特性分支 `feature/approval-signing`。）
 - **不是**：代理服务、通用查询引擎、容器/微虚拟机的替代品。
 
 ### 1.2 保证矩阵（禁止混用「终止 / 安全 / 完整性 / 正确性」）
@@ -33,7 +33,7 @@ Pebble 不与 DuckDB 比速度、不与 Polars 比算子数量，也不宣称哈
 | 语法与类型安全 | 保留语法有唯一静态类型；字段/作用域/Schema 错误编译期拒绝 | 编译器实现需测试与审计 |
 | 终止性 | 无用户无界控制流；迭代由有限集合算子完成 | **不等于有界时间/内存，不等于沙箱** |
 | 计划确定性 | 相同源码、Schema lock、语义与编译器版本产生相同 canonical HIR/hash | 规范序列化，禁止时间戳/HashMap 顺序进入摘要 |
-| 审批完整性 | HIR、Schema、生成 SQL、后端版本等可绑定到 manifest；篡改可检测 | 真实性还需签名与可信分发，MVP 不自动提供 |
+| 审批完整性 | HIR、Schema、生成 SQL、后端版本等可绑定到 manifest；篡改可检测 | 真实性需签名与可信分发；审批签名与独立 verifier 已移至特性分支，主干只保证完整性/一致性 |
 | 执行请求一致性 | receipt 可核对本次提交的执行工件与已审 manifest | DuckDB 可自行重写逻辑/物理计划 |
 | 数学可读性 | 同一 HIR 可导出关系代数/LaTeX 视图 | **LaTeX 不是执行正确性证明** |
 | 结果正确性 | 不证明业务逻辑「算对了」；仅以语义一致性测试降低编译/后端差集 | 编译器与指定版本 DuckDB 在 TCB 内 |
@@ -112,7 +112,7 @@ MemoryTable("orders") as o
 
 ### 3.3 后续里程碑
 
-- **M2**：证据工件签名（ed25519）与独立 verifier；canonical HIR 反序列化 roundtrip；LaTeX 往返仅在语义覆盖完整后开展。
+- ~~**M2**~~（2026-12-26 从主干移除，保存在特性分支 `feature/approval-signing`）：证据工件签名（ed25519）与独立 verifier；canonical HIR 反序列化 roundtrip 保留在主干；LaTeX 往返仅在语义覆盖完整后开展。
 - **M3**：宿主 SDK、取消/配额/输出限制、恶意查询测试；Arrow 仅作为必要的宿主交换格式引入。
 - **M4：MLIR 原生执行后端（主路线）**：`HIR → Pebble Physical Plan → native BackendArtifact`（工件哈希对象为 canonical 物理计划文本，非机器码）；先完成表达式 JIT 与受控执行原型，再按真实负载和可信性需求决定是否建设完整原生执行器；届时引入列式内核与 storage。**Cranelift 降为研究对照**（非产品路线），保留 crate 供基准对比。
 - **M4-AOT 路线修订（2026-12-04）**：原生执行器的建设决定启动，**AOT 升为必达形态**——`pebble compile` 产出 `pipeline.exe = 查询专属机器码（.o）+ pebble-runtime 静态库`，与 clang 链接 CRT 同构。JIT 保留为交互模式与差分神谕（对标 CPython/PyPy/Nuitka 三形态并存）。落地顺序：AOT 骨架先行（复用 jit_expr 的纯 arith/func IR 与 packed-i128 ABI，降级为 LLVM IR 后发射 `.o` 落盘）→ 表达式全集 + 批处理入口 ABI → 行级算子进 IR（`scf.for` 列式批循环）→ 聚合状态机进 IR → sort/take 与输出 → `pebble compile` 与证据链收口。审计边界不变：**被审工件仍是 canonical MLIR 文本（bit-stable）；机器码是派生工件**，运行时经 receipt 绑定实际 exe 哈希，二进制内嵌计划哈希自证来源。
@@ -248,7 +248,7 @@ manifest_hash = H(
 )
 ```
 
-receipt 记录 manifest hash、实际提交 SQL hash、引擎版本、输入校验与执行状态。MVP 保证完整性与可核对性；签名和可信分发后续补齐。
+receipt 记录 manifest hash、实际提交 SQL hash、引擎版本、输入校验与执行状态。主干保证完整性与可核对性；审批签名与独立 verifier 保存在特性分支 `feature/approval-signing`。
 
 ### 6.4 Crate 取舍
 
@@ -289,31 +289,28 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 同批修复（都是「对的程序编译不过」或「语义差集」）：常量表达式里的内置函数调用被误报为 SEM-016；混合类型的常量除零（`1.5 / 0`）未被诊断；`trim` 沿用 DuckDB 默认行为、不去制表符。
 ~~已知语义差集~~（**2026-12-14 已定稿并消除**，见 §7.10）：`lower` / `upper` 原规范写 Unicode 全映射、DuckDB 实现为简单映射。量化后决策为「锁定 Unicode 版本 + Pebble 内置简单映射表 + 双后端从表实现」。
 
-下一步（按序，2026-11-28 修订）：~~M2~~（✅ ch12）→ ~~威胁模型与恶意查询测试集~~（✅ ch13）→ 更多语义边界测试（Kleene 反例矩阵、除零/溢出动态用例）→ v0.1.1 剩余项（字符串函数、join/distinct/write/print 硬化、Schema 版本仓库）与 `lower`/`upper` 差集的决定 → ~~M3 宿主 SDK 与资源配额~~（✅ ch13）→ M4 MLIR 原生后端（主路线；Cranelift 研究对照）→ M5 设计伙伴。Polars 第二后端已取消。M4 增补 AOT 必达目标并重排章节地图（2026-12-04），见 §3.3「M4-AOT 路线修订」。
+下一步（按序，2026-11-28 修订）：~~M2~~（已完成，2026-12-26 移至特性分支 `feature/approval-signing`）→ ~~威胁模型与恶意查询测试集~~（✅ ch13）→ 更多语义边界测试（Kleene 反例矩阵、除零/溢出动态用例）→ v0.1.1 剩余项（字符串函数、join/distinct/write/print 硬化、Schema 版本仓库）与 `lower`/`upper` 差集的决定 → ~~M3 宿主 SDK 与资源配额~~（✅ ch13）→ M4 MLIR 原生后端（主路线；Cranelift 研究对照）→ M5 设计伙伴。Polars 第二后端已取消。M4 增补 AOT 必达目标并重排章节地图（2026-12-04），见 §3.3「M4-AOT 路线修订」。
 
-### 7.2 M2 执行状态（2026-11-28，教程第 12 章）
+### 7.2 M2 执行状态（2026-11-28；2026-12-26 移至特性分支）
 
-**证据签名与独立 verifier 已实现并验收**（verifier 攻防矩阵 8 测全绿）：
+**审批签名与独立 verifier 已从主干移除**，完整实现与教程第 12 章保存在特性分支 `feature/approval-signing`（`git switch feature/approval-signing`）：
 
-- `pebble-hir::sign`：ed25519 审批密钥（`pebble keygen`）、manifest 主体签名（`pebble sign`）、公钥验签；未签名 manifest 的字节与 M0/v0.1.1 完全一致（`skip_serializing_if` 空签名），旧回执核对不受影响。
-- `canonical.rs` 反序列化 + roundtrip：verifier 可从 canonical 字节重算 `hir_hash`，不经过编译器主路径；含计数防御与尾随垃圾拒绝。
-- 新 crate `pebble-verifier`：六项独立检查（签名/工件/HIR roundtrip/回执绑定/数据快照/结构不变量），失败可定位到单项；运行时依赖面仅 `pebble-hir` + JSON，不加载 parser/semantics/codegen。
-- 顺序契约：build → sign → run → verify（签名改变 manifest_hash，回执绑定的必须是已审版本）。
-- CI 第七道门禁：verifier 攻防矩阵（篡改 plan.sql/canonical.hir/manifest 主体/数据/公钥逐一必被相应检查项抓到）。
-- 已知边界：私钥管理、签名前的 build 机欺骗、执行侧自证性（M4 议题）——见 ch12「诚实边界」。
+- 移除内容：`pebble-hir::sign`（ed25519 密钥/签名/验签）、`ExecutionManifest.signature` 字段、CLI `keygen` / `sign` / `verify --pubkey`、`crates/pebble-verifier` 独立核验器、`approver.json` 演示密钥、教程第 12 章、CI 的 verifier 攻防矩阵与 signed-evidence 冒烟；
+- 主干保留：哈希一致性证据链（build → run → verify）、`canonical.rs` 反序列化 roundtrip（native/JIT/AOT 运行仍依赖）、M3 预算与配额构建期检查；`verify` 不再做密码学真实性核验，也不再做独立读盘的工件/HIR/数据快照/预算第七项复核；
+- 迁移方式：需要审批签名或独立核验时切到 `feature/approval-signing`；主干升级 `Cargo.lock` 后已移除 `ed25519-dalek` / `rand` 等签名依赖。
 
 ### 7.3 M3 执行状态（2026-11-28，教程第 13 章）
 
-**资源配额与威胁模型已实现并验收**（budget 9 测 + verifier 第 7 项检查全绿）：
+**资源配额与威胁模型已实现并验收**（budget 9 测全绿）：
 
 - Schema lock 新增 `max_rows`（宿主行数上界承诺，进主体哈希）：`pebble lock --max-rows N`。
-- 静态成本模型（`pebble-driver/src/budget.rs`）：从源 max_rows 推导最坏情况输出行数；join 是唯一乘法算子（saturating u128）；take/聚合收窄；全局聚合=1。预算与配额进 manifest，**审批者在签名前就能看到最坏情况**。
+- 静态成本模型（`pebble-driver/src/budget.rs`）：从源 max_rows 推导最坏情况输出行数；join 是唯一乘法算子（saturating u128）；take/聚合收窄；全局聚合=1。预算与配额进 manifest，**审批者在审阅时就能看到最坏情况**。
 - 配额：`build --quota-rows N` 超限即拒绝（SEM-018，span 指向肇事 join）；缺 max_rows 的源 + 配额 → 同样拒绝（不静默降级）。
 - 超时：`run --timeout-secs N`，到期杀引擎 → RUN-004（轮询 try_wait + kill）。
 - 内存上限：`SET memory_limit = '512MB';` 进 canonical SQL 前言 + `engine_config.memory_limit_mb` 进 manifest——运行时资源上限是被审内容。
 - OOM 分类：DuckDB 报 "Out of Memory"/"memory limit" → RUN-004；其余引擎错误 → RUN-003。
 - 威胁模型：`docs/threat-model.md`——12 格攻防矩阵，每行至少一个自动化测试；「明确不防」列了四条，不吹。
-- verifier 第七项检查：预算↔配额一致性（配额存在但预算缺失 = manifest 被篡改）。
+- 原独立 verifier 的第七项检查（预算↔配额一致性读盘复核）随 M2 移至特性分支 `feature/approval-signing`；主干由 build 端连同 `manifest.verify` 的哈希绑定保证，不提供独立读盘复核。
 
 ### 7.4 M4 执行状态（2026-11-30，教程第 14 章）
 
@@ -331,9 +328,9 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 **本版冻结 v2 工件形态**（§7.1 的承诺兑现：发布之后再发生形态改变，必须升版本）：
 
 - 工件形态基准：codegen 融合 v2 + HAVING 并层 + `SET memory_limit` 前言（ch10/11/13）。
-- 里程碑快照：M0 证据链 + M2 签名/verifier（ch12）+ M3 资源配额（ch13）+ M4 native 落地与 melior IR 对象（ch14–17）。
+- 里程碑快照：M0 证据链 + M3 资源配额（ch13）+ M4 native 落地与 melior IR 对象（ch14–17）；M2 签名/verifier 已移至特性分支。
 - 原生后端状态（诚实标注）：`--backend native` 为 Rust 解释器（差分验证与 DuckDB 一致）；MLIR 侧只到 IR 对象构建 + verify，**JIT 执行不在本版**。
-- CI（八道门禁 + melior job）：MSRV 1.100.1 locked / fmt / clippy / 全测试 / DuckDB e2e / docs_gate / verifier 攻防 / MLIR+melior 双 OS。
+- CI（门禁 + melior job）：MSRV 1.100.1 locked / fmt / clippy / 全测试 / DuckDB e2e / docs_gate / MLIR+melior 双 OS。（原 verifier 攻防门禁随 M2 移至特性分支。）
 - MLIR 预编译依赖经 CI 源码构建自动发布（`mlir-deps` Release），无本地上传产物；同版本重跑经产物缓存约 3 分钟。
 - 发布产物：三平台二进制（linux/windows/macOS-aarch64）+ SHA256SUMS，由 `release.yml` 自动出。
 
@@ -510,7 +507,7 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 - **空表达式集崩溃**：纯字段程序（distinct/纯投影/纯字段排序键，`expr_sites` 为空）走到 `dump_to_object_file` 是 SimpleObjectCache 的空指针解引用——04_select_distinct **编译即崩**（不是报错）。修复：空集跳过整个机器码环节——无 `query.o`、无 extern 声明、链接不传 `-Clink-arg`；exe 只剩骨架与数据搬运，证据链不受损（AOT 的被审对象本来就是整颗 exe）。
 - **exe 的 null 渲染分歧**：stdout 把 null 打成 `null` 字面量，而 native/write 按 ch24 的 CSV 约定打裸空——逐字节对拍当场破（fusion_demo 实测：`5,c2,null` vs `5,c2,`）。修复：`render_csv` 委托 `csv_out::render_csv_duckdb`（null → 裸空、空串 → `""`、分隔符转义——渲染规则单一事实源）。
 - **DuckDB run 路径的 null 渲染**：CLI `-csv` 模式默认打 `NULL` 字面量，与 CSV 约定不符——此前测试数据无 null，一直没暴露。修复：`duckdb -nullvalue ''`（flag 只改输出渲染，不碰提交的 SQL 脚本，回执的提交哈希不受影响）。
-- 附带：`run --backend aot` 补上未签名 manifest 警告（与 duckdb/native/native-jit 路径同一句话——AOT 不因「执行者是 exe」豁免签名提示）。
+- （2026-12-26 注：原「未签名 manifest 警告」随审批签名功能一起移除，四个后端不再打印该提示。）
 
 巡检结论（诚实）：**AOT 机器链路在全部可运行程序上验证通过**（00_m0_revenue、cast/fusion/having fixtures、新增纯字段回归——编译、链接、双哈希核对、输出逐字一致）。五个样例的败因在数据与子集边界，非 AOT 缺陷：01/03 是字符串表达式子集（拼接、字符串结果的 if——ch25 诚实边界，编译期诚实报错）；06 是 memory 表（数据来自宿主注册，DAG 场景）。
 

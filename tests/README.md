@@ -102,16 +102,9 @@
 
 失败的种子落在 `proptest-regressions/`（已 gitignore，本地复现用；确认是缺陷后再手工固化成回归用例）。
 
-## 验证器攻击矩阵（pebble-verifier/tests/verifier.rs，14 项）
+## 独立验证器攻击矩阵（已移至特性分支）
 
-前 8 项是签批与篡改的正向/反向矩阵（happy path、plan.sql、canonical.hir、manifest 主体、数据文件、错公钥、未签名、全样例 roundtrip）。后 6 项是恶意输入——共同契约是**报错但不 panic、不卡死、失败可定位**：
-
-1. **wrong_field_type_is_a_clean_failure_not_a_panic**：`quota_rows` 改成字符串 → 只报一条「manifest 可读」失败，理由是解析失败。
-2. **malformed_signature_hex_is_rejected_without_panicking**：签名改成 `zzzz` / `abc` / 空串 → 一律落在「审批签名」检查上。
-3. **oversized_manifest_field_does_not_hang_or_overflow**：`compiler_version` 塞 5 MB → 10 秒内完成，签名失效。
-4. **receipt_from_another_program_fails_binding**：拿另一个程序的合法回执嫁接 → 只有「回执绑定」失败，签名与工件检查仍通过（证明定位精确）。
-5. **truncated_canonical_hir_is_reported_not_panicked**：canonical.hir 截到 1/3 → 计划一致性失败。
-6. **vanished_data_file_is_reported_as_snapshot_failure**：build 后删掉数据文件 → 数据快照报「无法读取」，不是 panic。
+原 `pebble-verifier/tests/verifier.rs`（14 项：签批与篡改矩阵、恶意输入、TOCTOU 与预算↔配额复核）随 M2 审批签名与独立 verifier 一起移至特性分支 `feature/approval-signing`，主干不包含该 crate 与对应测试。主干证据链由 `pebble-driver/tests/evidence_chain.rs`、`artifacts.rs` 等覆盖。
 
 ## 跨平台定位符（pebble-hir/src/locator.rs、pebble-driver/tests/portability.rs）
 
@@ -134,7 +127,7 @@ locator 会进 canonical 字节，也就是**会进哈希**。不规范化的话
 | 模块 | 行覆盖 | 说明 |
 |---|---|---|
 | `pebble-runtime/src/aot.rs` | 0% | 只在 `mlir-jit` feature 下执行，默认 CI 不测；要覆盖需带 feature 单独跑 |
-| `pebble-driver/src/main.rs` / `pebble-verifier/src/main.rs` | 0% | CLI 入口；行为由 `internal_error.rs` 与四幕冒烟间接覆盖，进程内测不到 |
+| `pebble-driver/src/main.rs` | 0% | CLI 入口；行为由 `internal_error.rs` 与四幕冒烟间接覆盖，进程内测不到（`pebble-verifier` 已移至特性分支） |
 | `pebble-mlir/src/lib.rs` | 57.85% | 同上，MLIR job 才带 feature |
 | `pebble-runtime/src/eval.rs` | 53.39% | 宿主内嵌执行路径，测试多走 DuckDB |
 | `pebble-driver/src/lib.rs` | 67.32% | 大文件：错误分支（环境失败、锁异常）居多 |
@@ -152,7 +145,7 @@ locator 会进 canonical 字节，也就是**会进哈希**。不规范化的话
 - 工件被篡改时 run 不得执行（artifacts 测试 2）；
 - 工件原子发布：目录里不出现半截文件与 `.tmp-*` 残骸（artifacts 测试 1）；
 - 编译器自身 panic 不得以 101 + backtrace 示人，只能是单行消息 + 退出码 70（internal_error 测试）；
-- 病态输入（随机 token 汤、任意 Unicode、5 MB 字段、截断工件）不得 panic、不得让报告体积随输入无界增长（properties + verifier 攻击矩阵）；
+- 病态输入（随机 token 汤、任意 Unicode、5 MB 字段、截断工件）不得 panic、不得让报告体积随输入无界增长（properties 测试）；
 - 同一份源码的 locator 书写差异（`\` vs `/`、冗余段）不得改变 HIR 哈希、manifest 哈希与生成的 SQL（portability 测试）。
 - 保留语法在 null / 部分函数边界有唯一行为（semantics 单测 + duckdb SQL 守卫）。
 

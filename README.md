@@ -44,39 +44,31 @@
 
 ```powershell
 cargo install --path crates/pebble-driver --locked     # 安装 pebble
-cargo install --path crates/pebble-verifier --locked  # 安装独立核验器 pebble-verifier
 ```
 
-> 不想装到全局：`cargo build -p pebble-driver --locked` 后，把下面的 `pebble` 换成 `.\target\debug\pebble.exe`（Linux/macOS：`target/debug/pebble`），`pebble-verifier` 同理。完整的新手步骤见 [docs/新手入门.md](docs/新手入门.md)。
+> 不想装到全局：`cargo build -p pebble-driver --locked` 后，把下面的 `pebble` 换成 `.\target\debug\pebble.exe`（Linux/macOS：`target/debug/pebble`）。完整的新手步骤见 [docs/新手入门.md](docs/新手入门.md)。
 
 ```text
-# 0. 审批密钥（一次性；seed 即私钥，保密）
-pebble keygen --out approver.json
-
-# 1. Schema lock（schema-as-code；样例的 lock 已在 tests/locks 备好）
+# 0. Schema lock（schema-as-code；样例的 lock 已在 tests/locks 备好）
 pebble lock table tests/data/orders.csv order_id:i64 status:string amount:i64? score:f64 customer_id:string --out tests/locks/orders_csv.lock.json
 
-# 2. build：canonical HIR/hash + DuckDB SQL + manifest
+# 1. build：canonical HIR/hash + DuckDB SQL + manifest
 pebble build examples/00_m0_revenue.pebble --locks tests/locks
 
-# 3. sign（M2）：审批签名——顺序固定 build → sign → run，回执绑定的才是已审版本
-pebble sign examples/target/pebble/00_m0_revenue/manifest.json --key approver.json
-
-# 4. run：TOCTOU 数据哈希核对 + f64 有限值预检 + 提交已审工件 → receipt
+# 2. run：TOCTOU 数据哈希核对 + f64 有限值预检 + 提交已审工件 → receipt
 pebble run examples/target/pebble/00_m0_revenue
 
-# 5. verify：APPROVED PLAN == EXECUTED PLAN（--pubkey 同时核验签名）
-pebble verify examples/target/pebble/00_m0_revenue/manifest.json examples/target/pebble/00_m0_revenue/receipt.json --pubkey approver.json
+# 3. verify：APPROVED PLAN == EXECUTED PLAN（核对 manifest 与 receipt 的哈希绑定）
+pebble verify examples/target/pebble/00_m0_revenue/manifest.json examples/target/pebble/00_m0_revenue/receipt.json
 
-# 6. 独立核验（审计员视角：不加载编译器，只凭工件 + 外部公钥）
-pebble-verifier examples/target/pebble/00_m0_revenue --pubkey approver.json
-
-# 7.（可选）资源配额：最坏情况输出超过 N 行即拒绝构建（ch13）
+# 4.（可选）资源配额：最坏情况输出超过 N 行即拒绝构建（ch13）
 pebble build examples/00_m0_revenue.pebble --locks tests/locks --quota-rows 1000000
 
-# 8.（可选）执行超时：到期杀引擎 → RUN-004（ch13）
+# 5.（可选）执行超时：到期杀引擎 → RUN-004（ch13）
 pebble run examples/target/pebble/00_m0_revenue --timeout-secs 30
 ```
+
+> 审批签名（`keygen` / `sign` / `--pubkey`）与独立 `pebble-verifier` 已移至特性分支 `feature/approval-signing`，主干不包含；当前 `verify` 核对 manifest 与 receipt 的哈希绑定与引擎版本要求。
 
 ## 五条红线
 

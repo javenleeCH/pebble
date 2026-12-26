@@ -129,7 +129,6 @@ jobs:
             此后任何工件形态改变必须升版本（design-decisions.md §7.1）。
 
             - **M0 证据链**：build / run / verify / lock，canonical HIR + 内容寻址
-            - **M2（v0.2 起）**：ed25519 manifest 签名 + 独立 verifier（七项检查）
             - **M3（v0.2 起）**：静态预算、配额拒绝（SEM-018）、超时与内存上限进 manifest
             - **M4（进行中）**：`--backend native`（Rust 解释器）、MLIR IR 对象构建（melior）——JIT 尚未发布
 

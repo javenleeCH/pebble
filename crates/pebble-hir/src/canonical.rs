@@ -131,10 +131,10 @@ pub fn hir_hash(hir: &Hir) -> Hash {
 }
 
 // ===========================================================================
-// 反序列化（ch12：M2 独立 verifier 的前置件）
+// 反序列化（ch12 引入；现供 native/JIT/AOT 运行时与审计工具读取 canonical.hir）
 //
 // 与写入器同文件维护：**格式的规范只有一个归属**——写、读、改格式必须三处同步。
-// 用途不是「从文件恢复编译器状态」，而是 verifier 的最小信任路径：
+// 用途不是「从文件恢复编译器状态」，而是一条不依赖前端的读取路径：
 // 解析 canonical 字节 → 重建结构 → 重算哈希，**绕开 parser/semantics/codegen**。
 // Span 不进编码，反序列化一律以 Span::new(0,0) 占位——哈希不覆盖 Span，
 // 所以占位不影响 roundtrip 哈希。
@@ -159,9 +159,9 @@ pub fn canonical_hir(bytes: &[u8]) -> Result<Hir, String> {
     Ok(hir)
 }
 
-/// 独立 verifier 的核心检查：解析 canonical 字节并重算哈希。
-/// `bytes` 与 manifest.hir_hash 出自同一来源才有意义——verifier 拿磁盘上的
-/// canonical.hir 与 manifest 里的哈希对（见 pebble-verifier）。
+/// 解析 canonical 字节并重算哈希（不经过 parser/semantics/codegen）。
+/// `bytes` 与 manifest.hir_hash 出自同一来源才有意义——审计时可拿磁盘上的
+/// canonical.hir 与 manifest 里的哈希对。
 pub fn roundtrip_hash(bytes: &[u8]) -> Result<Hash, String> {
     Ok(hir_hash(&canonical_hir(bytes)?))
 }
@@ -998,7 +998,7 @@ mod tests {
     #[test]
     fn roundtrip_rejects_corrupt_input() {
         let bytes = canonical_bytes(&filter_over(cast_predicate()));
-        // 单字节翻转 → 要么解析失败，要么哈希必变（两者都必须被 verifier 抓住）
+        // 单字节翻转 → 要么解析失败，要么哈希必变（两者都能被完整性核对抓住）
         let mut tampered = bytes.clone();
         let idx = tampered.len() / 2;
         tampered[idx] ^= 0x01;

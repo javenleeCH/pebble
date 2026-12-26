@@ -112,6 +112,6 @@ Get-Content examples/target/pebble/00_m0_revenue/plan.txt   # 人类可读 dump
 
 ## 练习
 
-1. **反序列化**：`canonical.rs` 只有「写」。实现读（canonical bytes → Hir），加 roundtrip 测试：`hir_hash(deserialize(serialize(h))) == hir_hash(h)`。这是 M2「verifier 独立化」的前置件。
+1. **反序列化**：`canonical.rs` 只有「写」。实现读（canonical bytes → Hir），加 roundtrip 测试：`hir_hash(deserialize(serialize(h))) == hir_hash(h)`。后来这成了 native/JIT/AOT 运行时读取工件的接口，也是原独立 verifier（现位于特性分支 `feature/approval-signing`）的前置件。
 2. **破坏实验**：手动改 `ByteWriter::f64` 为 `to_string()` 序列化浮点，跑确定性测试，观察哪一步先失败；写一段分析：为什么浮点的字符串表示不适合内容寻址（提示：NaN、区域设置、`{:?}` 的最短表示）。
 3. **想一个 canonical 泄漏**：找出当前序列化里你怀疑「该进去没进去」的字段（提示：`Take` 的 n？`Sort` 的键顺序？），构造两个程序证明它确实在哈希里（改了它 hash 必变）。

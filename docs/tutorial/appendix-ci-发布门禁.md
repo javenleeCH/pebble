@@ -6,7 +6,7 @@
 ## 本章目标
 
 1. 理解「门禁」的意义：把纪律变成机器执行，而不是靠自觉；
-2. 了解 Pebble 的七道 CI 门禁与发布流水线；
+2. 了解 Pebble 的六道 CI 门禁与发布流水线；
 3. 学会在本地跑完 CI 会跑的一切——**提交前自己就是 CI**。
 
 ## 为什么要门禁
@@ -57,7 +57,7 @@ env:
 
 同一个工作流支持两种触发：push tag（用 `github.ref_name`）与手动 dispatch（用 `inputs.tag`）——上面的三元表达式统一了两者。版本一致性检查放在独立的首 job：失败时零构建成本，符合「越便宜的检查越早跑」。
 
-## 七道 CI 门禁（ci.yml）
+## 六道 CI 门禁（ci.yml）
 
 | # | 门禁 | 命令 | 防住什么 |
 |---|---|---|---|
@@ -67,7 +67,8 @@ env:
 | 4 | 全量测试 | `cargo test --workspace --all-targets --locked` | 语义回归（20 组，含证据链、解析器恢复矩阵、诊断契约） |
 | 5 | **DuckDB 端到端** | 下载 duckdb CLI → `--test evidence_chain` → 四幕冒烟 | 证据链在真实引擎上的回归 |
 | 6 | **教程契约** | `--test docs_gate` | 教程与实现失配（下一节） |
-| 7 | **Verifier 攻防矩阵**（M2/ch12 起） | `--test pebble-verifier` | 签名、roundtrip、TOCTOU 的密码学防线回归——篡改任何证据文件都必须被某项检查抓到 |
+
+> 原第 7 道「Verifier 攻防矩阵」（M2/ch12 签名与独立 verifier）已随该功能移至特性分支 `feature/approval-signing`，主干 CI 不再包含；主干保留证据链 smoke（build → run → verify）。
 
 第 5 道值得展开：本仓库的端到端测试在没有 duckdb 时会自动跳过——本地绿不等于 CI 绿，反之亦然。所以 `verify` job 先下载 DuckDB 1.4.1，再跑全量测试；同时把 `PEBBLE_REQUIRE_DUCKDB=1` 写进 job 环境：**缺引擎时探测直接 panic，「跳过」变成「失败」**（`tests/support/mod.rs`）。跳过在本地是便利，在 CI 是掩盖——同一个开关分开了这两种场景。装好引擎后，还要把 README 快速上手的四幕命令原样跑一遍，**让「快速上手文档」本身成为被测对象**（文档里的命令失效，CI 就红灯）。
 

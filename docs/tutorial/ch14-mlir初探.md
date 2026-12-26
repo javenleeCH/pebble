@@ -2,7 +2,7 @@
 
 > 对应文件：`crates/pebble-hir/src/physical.rs`（Physical Plan 层）、`crates/pebble-mlir/src/lib.rs`（MLIR 文本生成）、
 > `crates/pebble-hir/src/manifest.rs`（BackendArtifact::NativeMlir）。
-> 前置阅读：ch06「信任边界」、ch12「诚实边界」。
+> 前置阅读：ch06「信任边界」。（原 ch12 签名与 verifier 已移至特性分支 `feature/approval-signing`。）
 
 ## 本章目标
 
@@ -156,10 +156,10 @@ cargo test -p pebble-mlir
 | 执行者 | DuckDB（外部引擎） | Pebble 自身（或 Cranelift JIT） |
 | 「审=跑」的边界 | 不可宣称：DuckDB 重写物理计划 | **可宣称**：物理计划由 Pebble 生成并哈希绑定 |
 | 信任基 | DuckDB 的优化器 + 执行器 | Pebble 自身的 MLIR lowering 正确性 |
-| 独立引擎兜底 | 有（DuckDB 是独立实现） | **没有**——M2 verifier 更重要 |
+| 独立引擎兜底 | 有（DuckDB 是独立实现） | **没有**——需要独立核验路径（原 M2 verifier 在特性分支） |
 | 执行侧自证性 | receipt + DuckDB 版本号是外部事实 | receipt 全靠自报 → 需要执行侧签名 |
 
-这张表在 ch12 预演过，本章落地了它的第一行：MLIR 文本工件存在、canonical、可哈希。后续章节逐行兑现。
+这张表在原签名/verifier 章节预演过，本章落地了它的第一行：MLIR 文本工件存在、canonical、可哈希。后续章节逐行兑现。
 
 ## 练习
 
