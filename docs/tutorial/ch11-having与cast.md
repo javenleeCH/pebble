@@ -1,12 +1,12 @@
 # 第 11 章 having 与受限 cast：给语言加一个特性的完整路径
 
-> 对应文件：`crates/pebble-parser/src/{ast,parser}.rs`、`crates/pebble-hir/src/{lib,canonical}.rs`、`crates/pebble-semantics/src/lib.rs`、`crates/pebble-duckdb/src/lib.rs`、`crates/pebble-latex/src/lib.rs`。
+> 对应文件：`crates/pebble-parser/src/{ast,parser}.rs`、`crates/pebble-hir/src/{lib,canonical}.rs`、`crates/pebble-semantics/src/lib.rs`、`crates/pebble-duckdb/src/lib.rs`。
 > 规范：04 §4.12、05 §5.2–5.4、06 §6.4、07 §7.8、08。
 > 测试：`pebble-semantics` 单测、`pebble-driver/tests/differential.rs`（在真实 DuckDB 上与参考实现对拍）。
 
 ## 本章目标
 
-1. 完整走一遍「给语言加一个特性」的路：规范 → 文法 → AST → HIR 与哈希 → 语义 → 后端 → 审计视图 → 诊断 → 测试 → 教程；
+1. 完整走一遍「给语言加一个特性」的路：规范 → 文法 → AST → HIR 与哈希 → 语义 → 后端 → 诊断 → 测试 → 教程；
 2. 分清**语法糖**和**新语义**：`having` 是前者，`cast` 是后者，两者的证据标准不同；
 3. 学会为一条取值规则先写**参考实现**，再拿它和引擎对拍；
 4. 认识「引擎接受得比规范更宽」这类语义差集，以及怎样用守卫把它拦住。
@@ -518,7 +518,7 @@ DuckDB 实现的是 Unicode 的**简单**大小写映射（一对一），规范
 |---|---|
 | 解析器单测（5 项） | `having` 是独立算子；`cast` 的三种目标；八种写错的 `cast` 都是 `PAR-001`；没跟括号的 `cast` 仍是字段；坏的 `cast` 只毁掉自己那个算子 |
 | 语义层单测（9 项） | 参考实现的取值表；四种之外的转换都是 `SEM-003` 且带提示；常量 `cast` 只在必然失败时报；常量内置调用不再误报；`having` 与 `filter` 哈希相同；位置、谓词、作用域、非空收缩逐项与 `filter` 一致 |
-| HIR、LaTeX 单测 | `cast` 以 `V` 编码且该标签独一无二；审计视图里是 `\mathrm{cast}_{i64}` |
+| HIR 单测 | `cast` 以 `V` 编码且该标签独一无二 |
 | DuckDB 单测（4 项） | `HAVING` 的位置与子句顺序；四种 `cast` 的守卫结构；`trim` 的 25 个码点 |
 | **对拍**（`differential.rs`，5 项） | 真实 DuckDB 上：`cast` 矩阵 25 行 × 7 列逐格等于参考实现；字符串函数逐格等于规范（三处已知差集除外）；`round`/`abs` 等于 Rust；`having` 等于 `filter` 并等于从 CSV 直接数出来的；样例 00 的哈希不变 |
 

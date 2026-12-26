@@ -29,7 +29,7 @@
 | [第 8 章](ch08-解析器错误恢复.md) | 解析器错误恢复：同步点、级联错误、阶段门控 | `pebble-parser/src/{lexer,parser}.rs`、`pebble-diagnostic/src/lib.rs` | 见 git log |
 | [第 9 章](ch09-语义层错误恢复.md) | 语义层错误恢复：毒化，让坏消息静默传播 | `pebble-semantics/src/lib.rs` | 见 git log |
 | [第 10 章](ch10-codegen融合.md) | codegen 融合：不是每个算子都要一层子查询（工件 v2） | `pebble-duckdb/src/lib.rs`、`pebble-hir/src/manifest.rs` | 见 git log |
-| [第 11 章](ch11-having与cast.md) | having 与受限 cast：给语言加一个特性的完整路径（v0.1.1） | `pebble-{parser,hir,semantics,duckdb,latex}`、`tests/differential.rs` | 见 git log |
+| [第 11 章](ch11-having与cast.md) | having 与受限 cast：给语言加一个特性的完整路径（v0.1.1） | `pebble-{parser,hir,semantics,duckdb}`、`tests/differential.rs` | 见 git log |
 | ~~第 12 章~~ | ~~M2 证据签名与独立 verifier~~（已移至特性分支 `feature/approval-signing`，主干不包含） | —— | —— |
 | [第 13 章](ch13-资源配额.md) | M3 资源配额与威胁模型：从「必然终止」到「有界资源」 | `pebble-driver/src/budget.rs`、`docs/threat-model.md` | 见 git log |
 | [第 14 章](ch14-mlir初探.md) | M4 MLIR 原生后端初探：Physical Plan 与 canonical MLIR 文本 | `pebble-hir/src/physical.rs`、`pebble-mlir/src/lib.rs` | 见 git log |

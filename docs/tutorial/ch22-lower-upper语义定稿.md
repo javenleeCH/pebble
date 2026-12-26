@@ -102,7 +102,7 @@ cargo test -p pebble-driver --test evidence_chain run_rejects
 ## 诚实边界
 
 - **表是 Unicode 16.0 的快照**：Unicode 升级时需要重新生成表并升语义版本——这是刻意的（可复现性优先于「自动跟上最新版」）；
-- **SQL 工件变大**：宏定义约 24KB（lower + upper 两对 from/to），进 canonical 前言。审计视图（LaTeX 代数）不受影响；
+- **SQL 工件变大**：宏定义约 24KB（lower + upper 两对 from/to），进 canonical 前言；
 - **`translate` 的语义假设**：from/to 等长、from 无重复、逐码点替换——表生成时保证；若未来 Unicode 引入一对多的简单映射（不会，简单映射按定义是一对一），需要换守卫形式；
 - **区域特化不做**：土耳其语 `lower("İ")` = `"ı"`、`upper("i")` = `"İ"` 都需要 locale 参数，本规范不提供。
 

@@ -1,6 +1,6 @@
 # HIR 设计草案
 
-> 对应 crate：`pebble-hir`。HIR 是前端语义层与所有后端之间的**唯一 typed Logical 边界**：DuckDB SQL、LaTeX 及未来 MLIR 原生受控执行器统一从 HIR 输入，禁止 AST 直连后端。M0/M1 只有 DuckDB SQL 产品实现，但接口不得把 DuckDB SQL 或外部引擎的 Physical Plan 塞回 HIR。
+> 对应 crate：`pebble-hir`。HIR 是前端语义层与所有后端之间的**唯一 typed Logical 边界**：DuckDB SQL、native 运行时与 MLIR/LLVM 后端统一从 HIR 输入，禁止 AST 直连后端。接口不得把 DuckDB SQL 或外部引擎的 Physical Plan 塞回 HIR。
 
 ## 1. 设计目标
 
@@ -9,7 +9,7 @@
 - **稳定字段身份**：字段引用不依赖裸名字或源别名，join 重名、投影和覆盖后仍能区分来源。
 - **DAG 结构**：节点与输入边表达数据依赖；`sort/take` 显式保留顺序约束。
 - **规范化与内容寻址**：所有语义 pass 完成后生成 canonical HIR；格式、注释和诊断位置不影响 hash。
-- **证据链边界**：同一 canonical HIR 同时驱动执行工件生成和审计视图；manifest/receipt 绑定实际执行请求，不冒充外部引擎等价性证明。
+- **证据链边界**：同一 canonical HIR 驱动执行工件生成与 HIR dump（调试可读视图）；manifest/receipt 绑定实际执行请求，不冒充外部引擎等价性证明。
 
 ## 2. 类型、Schema 与字段身份
 
@@ -257,7 +257,7 @@ HIR 中不存在 Lambda 形参、语法糖或未解析字段名。`if` 只有一
 5. 表达式类型闭合，所有 checked-null 风险反映在静态类型中。
 6. 无 Lambda、记录一等值、未展开语法糖、聚合越界或终端后算子。
 7. `sort/take` 的相对顺序及所有可观察顺序依赖被保留。
-8. 后端不得回写 HIR；Pebble 自有优化 pass 必须重建并重新校验 HIR，最终 codegen 与审计视图使用同一个 canonical 版本。
+8. 后端不得回写 HIR；Pebble 自有优化 pass 必须重建并重新校验 HIR，最终 codegen 与 HIR dump 使用同一个 canonical 版本。
 
 ## 11. Canonical HIR 与内容寻址
 
@@ -332,5 +332,5 @@ MVP 保证的是证据链完整性和执行请求一致性。DuckDB 可自行重
 
 - **M0/M1**：只实现 `BackendArtifact::DuckDbSql`，接口保持后端中立；不建设双后端一致性框架。
 - **后续（M4）**：MLIR 原生 BackendArtifact 必须显式声明语义差集和能力检查，并与 DuckDB 后端做跨后端对拍。
-- **M4 研究/原生受控执行后端**：Cranelift/MLIR 保留在路线图中；只有该路线才引入 Pebble 自有 Physical Plan、列式内核与必要 storage。届时路径为 `HIR → Pebble Physical Plan → native BackendArtifact`，Physical Plan 不反向污染 Logical HIR。
+- **M4 原生受控执行后端**：MLIR/LLVM 是主路线；只有该路线才引入 Pebble 自有 Physical Plan、列式内核与必要 storage。届时路径为 `HIR → Pebble Physical Plan → native BackendArtifact`，Physical Plan 不反向污染 Logical HIR。
 - **M0/M1 不做**：自建 Physical Plan、Arrow 全栈或自研 parquet/storage。Arrow 仅在后续宿主交换确有需要时引入。

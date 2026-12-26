@@ -1,56 +1,59 @@
-# Pebble Rationale（定位与取舍一页纸）
+# Pebble Rationale（目标与取舍一页纸）
 
-> **项目第一目标**：让作者完整体验一门语言从立项、实现到落地；语言自身的意义与价值其次。
-> 因此本仓库采用教程驱动开发：实现与 `docs/tutorial/` 同步演进，commit 即教程章节节点。
+> **项目目标**：通过一个从 0 到 1 的编译器项目，理解并掌握编译器开发流程与架构，以及具体的 **MLIR / LLVM** 工程实践。
+> 语言设计、证据链与后端对照是教学载体；不追求产品化功能堆料，不添加与编译器主线无关的「锦上添花」。
 >
-> 2026-11-23 第二轮专家评审后修订为 v3。
-> 定稿细则见 [`docs/design-decisions.md`](docs/design-decisions.md)；两轮评审记录见 `docs/review-2026-11-23.md` 与 `docs/review-r2-2026-11-23.md`。
-> 原型尚未开始：以下「可信」均为待验证目标，不是已兑现能力。
+> 仓库采用教程驱动开发：实现与 `docs/tutorial/` 同步演进，commit 即教程章节节点；教程与代码由 `docs_gate` 等测试互锁。
+> 设计记录见 [`docs/design-decisions.md`](docs/design-decisions.md)；两轮评审见 [`docs/review-2026-11-23.md`](docs/review-2026-11-23.md) 与 [`docs/review-r2-2026-11-23.md`](docs/review-r2-2026-11-23.md)。
 
-## 1. 语言定位
+## 1. 项目定位
 
-**类别**：面向离线批结构化数据变换/查询的 DSL 与嵌入式编译器 SDK；不是通用编程语言或新执行引擎。
+**类别**：面向离线批结构化数据变换的 DSL + 教学型编译器；不是通用编程语言、不是产品化数据平台。
 
-**一句话**：**把源码、Schema 快照、规范化逻辑计划、生成的执行工件和运行回执连接成可独立核对的证据链。**
+**主线一句话**：**手写前端（词法/语法/诊断/语义）→ canonical typed HIR（唯一语义 + 内容寻址）→ 多后端（DuckDB SQL 对照 / Rust 解释器 / MLIR JIT / LLVM AOT 机器码）。**
 
-**痛点**：不可信脚本攻击面过大；审批逻辑与实际执行请求难以绑定；通用语言/SQL 的 null、溢出、作用域等行为常依赖后端，难以形成唯一可测试语义。
+**为什么要写这个 DSL**：它足够小，能在有限时间里把编译器的每个阶段真正走一遍，又能自然容纳静态类型、空值语义、作用域、错误恢复、IR、优化与多后端代码生成；同时用 `build → run → verify` 的哈希证据链把「审的计划 == 跑的计划」变成可测试的架构约束。
 
-**不做什么**：不与 DuckDB 比速度，不与 Polars 比算子数量，不把 LaTeX 当证明、不把 HIR hash 当结果正确性、不把非图灵完备当沙箱。
+**不做什么**：
 
-## 2. 目标用户与产品形态
+- 不把 HIR hash 当结果正确性证明，也不把非图灵完备当沙箱；
+- 审批签名 / 独立 verifier（保存在特性分支 `feature/approval-signing`）、LaTeX 审计视图、Cranelift 占位 crate 等非主线特性不进入主干；
+- 不做与编译器学习无关的密钥管理、发布包装或纯装饰性输出。
+
+## 2. 目标与边界
 
 | 项 | 定稿 |
 |---|---|
-| 首要用户 | 需要接受受限用户变换的低代码/数据平台厂商 |
-| 溢价用户 | 需要可审计、可复现管线的受监管团队 |
-| 产品形态 | 编译器库 + Schema/策略校验 + 可插拔多后端（DuckDB 先行）+ 受控宿主 SDK + 证据工件（审批签名与独立 verifier 已移至特性分支 `feature/approval-signing`） |
-| 非目标 | 代理服务、通用执行引擎、容器/微虚拟机替代品 |
+| 学习目标 | 掌握编译器各阶段的实现与衔接、测试与差分方法，以及 MLIR / LLVM 的 JIT/AOT 工程落地 |
+| 教学载体 | 链式数据流 DSL、唯一静态语义、canonical HIR、哈希证据链、四后端对拍 |
+| 技术主线 | 手写前端 → canonical HIR → DuckDB SQL 对照 / Rust 解释器 / MLIR JIT / LLVM AOT（rustc 链接） |
+| 非目标 | 通用查询引擎、产品化多租户平台、代理服务、容器/微虚拟机替代品 |
 
 ## 3. 核心取舍
 
 | 维度 | 取舍 |
 |---|---|
-| 最高目标 | 可核对证据链与唯一语义 > 可审计 > 受控嵌入 > 性能 |
+| 最高目标 | 编译器流程与架构的完整理解 > 语言功能数量 > 性能表现 |
 | 类型模型 | 静态强类型 + 推导 + `?T` + 可靠但不完备的流敏非空收缩 |
-| 执行方式 | canonical Logical HIR → 多后端 BackendArtifact；DuckDB 首发，MLIR 原生后端列入 M4 主路线（Polars 后端已取消，2026-11-28）；AOT 为必达形态、JIT 为交互模式（M4-AOT，2026-12-04）|
-| 审计模型 | Schema lock + Execution Manifest + Receipt；指定 DuckDB 与编译器在 TCB 内 |
-| 编程范式 | 纯数据流、受控输入输出能力、无任意 UDF |
-| 错误模型 | 用户表达式定义域失败返回类型化 null；IO/OOM/取消等作为执行状态报告 |
+| 执行方式 | canonical Logical HIR → 多后端 BackendArtifact；DuckDB SQL 作独立对照，MLIR/LLVM 为原生主路线（JIT 交互 + AOT 机器码） |
+| 证据链 | Schema lock + canonical HIR 哈希 + manifest/receipt + verify；只证明一致性与绑定，不冒充结果正确性 |
+| 编程范式 | 纯数据流、受控输入输出、无任意 UDF；`if` 只为值选择 |
+| 错误模型 | 编译期多错误报告与毒化；用户表达式定义域失败返回类型化 null；IO/OOM/取消等作为执行状态报告 |
 
-## 4. MVP 最小子集
+## 4. 当前语言子集
 
-MemoryTable、filter、extend、group_by+agg/全局 agg、select+as、sort+take、collect、5 个聚合函数、少量严格字符串函数、完整 P0 语义、canonical HIR/hash、Schema lock、DuckDB codegen、manifest/receipt/verify。
+`MemoryTable`、`filter`、`extend`、`group_by + agg` / 全局 `agg`、`having`、`select + as`、`distinct`、`join`（inner）、`sort` / `take`、`write` / `print` / `collect`、五类聚合函数、受限 `cast`、严格字符串函数、完整 P0 语义、canonical HIR/hash、Schema lock、DuckDB SQL codegen、Rust 解释器、MLIR JIT 与 LLVM AOT。
 
-原则：**砍功能，不砍保留功能的语义。** cast、时间、coalesce、split、完整沙箱后置；多后端按 DuckDB → MLIR 推进（Polars 已取消，Cranelift 为研究对照）。
+原则：**砍功能，不砍保留功能的语义。** 时间函数、`coalesce`/`split`、完整沙箱等后置；多后端按「DuckDB 对照 → MLIR/LLVM 原生」推进。
 
 ## 5. 五条红线
 
-1. 总性：无用户递归/循环/无界迭代；数据源有限，但终止不冒充资源安全。
-2. 一阶纯函数：无一等/高阶函数；MVP 无任意 UDF。
-3. 线性数据流：单入口单出口；if 只能值选择。
+1. 总性：无用户递归 / 循环 / 无界迭代；数据源有限，但终止不冒充资源安全。
+2. 一阶纯函数：无一等/高阶函数；无任意 UDF。
+3. 线性数据流：单入口单出口；`if` 只能值选择。
 4. 受控效应：输入输出只能经显式能力边界，变换核心无任意副作用。
 5. 语义封闭：取值和行为唯一确定，禁止「由实现定义」。
 
-## 6. 当前最先要证明的事
+## 6. 当前阶段
 
-不是增加语法，而是完成三个可证伪闭环：威胁模型与恶意查询测试集、保证矩阵、单后端证据链 Demo（可重复、可验证、可篡改检测）。只有这些成立，「可信数据变换」才不是更高级的话术。
+M4-AOT 已收口：同一份 canonical HIR 可经过 DuckDB SQL、Rust 解释器、MLIR JIT、AOT exe 四条路径执行，表达式、行级算子、聚合状态机已进入 MLIR/机器码，并有跨后端差分测试与教程章节（ch26–ch30）。下一步是在此基础上继续补编译原理与 MLIR/LLVM 深度（优化 pass、后端能力、调试与可读 IR 等），保持范围纪律。

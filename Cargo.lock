@@ -587,7 +587,6 @@ dependencies = [
  "pebble-diagnostic",
  "pebble-duckdb",
  "pebble-hir",
- "pebble-latex",
  "pebble-mlir",
  "pebble-parser",
  "pebble-runtime",
@@ -616,14 +615,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
-]
-
-[[package]]
-name = "pebble-latex"
-version = "0.2.0"
-dependencies = [
- "pebble-diagnostic",
- "pebble-hir",
 ]
 
 [[package]]

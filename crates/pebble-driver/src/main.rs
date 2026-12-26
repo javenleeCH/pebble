@@ -120,10 +120,6 @@ fn dispatch() -> i32 {
                     println!("  hir_hash       = {}", s.hir_hash);
                     println!("  artifact_hash  = {}", s.artifact_hash);
                     println!("  manifest_hash  = {}", s.manifest_hash);
-                    println!(
-                        "  审计视图        = {}",
-                        s.out_dir.join("plan.algebra.tex").display()
-                    );
                     0
                 }
                 Err(f) => {

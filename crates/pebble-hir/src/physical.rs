@@ -9,7 +9,7 @@
 //! 它从 HIR 生成、携带执行决策，但 HIR 不知道它的存在。
 //!
 //! 工件哈希对象是 Physical Plan 生成的 canonical MLIR 文本——不是机器码。
-//! Cranelift/MLIR 输出的机器码不是 bit 稳定的（版本/flags 影响），
+//! LLVM/MLIR 输出的机器码不是 bit 稳定的（版本/flags 影响），
 //! 但 MLIR 的输入是确定的：同一 Physical Plan → 同一 MLIR 文本 → 同一哈希。
 
 use crate::{Hir, HirNode, Schema, SourceKind, THirExpr, TransformKind};

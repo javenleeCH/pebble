@@ -10,7 +10,7 @@ Pebble 是面向**离线批结构化数据**的可信变换 DSL 与嵌入式编�
 - **语法即数据流**：阅读顺序与数据流向一致。
 - **静态可校验**：字段、类型、作用域和 Schema 在编译期检查。
 - **证据链可核对**：源码、Schema lock、canonical HIR、BackendArtifact 和 ExecutionReceipt 可绑定验证。
-- **可数学化**：逻辑计划可导出关系代数/LaTeX 可读视图；该视图不是执行结果正确性证明。
+- **可读性**：逻辑计划可导出 HIR dump（`plan.txt`）与 canonical SQL 供人读调试；可读视图不是执行结果正确性证明。（原 LaTeX 审计视图已移除。）
 
 Pebble 不与 DuckDB 比速度、不与 Polars 比算子数量，也不把非图灵完备当作资源安全或沙箱。
 
@@ -100,6 +100,6 @@ Table("users.parquet") as u
 
 1. **M0/M1：DuckDB SQL 首发**，闭环 Schema lock、Manifest、Receipt、Verify。
 2. ~~**M3：Polars 第二后端**~~（已取消，2026-11-28）：语义差集与一致性测试由「DuckDB vs 差分参考实现」承担，MLIR 后端落地后扩展对拍。
-3. **M4：Cranelift/MLIR 原生后端**，引入 Pebble Physical Plan；Cranelift 负责低延迟表达式/算子 JIT，MLIR 探索跨算子融合、向量化与多目标 lowering。
+3. **M4：MLIR/LLVM 原生后端**，引入 Pebble Physical Plan；负责表达式/算子 JIT、跨算子融合、向量化与 AOT 机器码生成。
 
 外部引擎后端把指定版本 DuckDB 纳入信任基；不得宣称已审 HIR 等同于外部引擎实际物理计划。MLIR 原生后端则相反：物理计划由 Pebble 生成，可绑定哈希——届时该限制按新信任边界改写。

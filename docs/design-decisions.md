@@ -11,7 +11,7 @@
 
 > **Pebble 是面向离线批结构化数据的可信变换语言与嵌入式编译器 SDK：把源码、Schema 快照、规范化逻辑计划、生成的执行工件和运行回执连接成可独立核对的证据链。**
 
-Pebble 不与 DuckDB 比速度、不与 Polars 比算子数量，也不宣称哈希或 LaTeX 能证明业务结果正确。其差异化是：比任意 SQL/宿主脚本更小的表达与攻击面、唯一且可测试的数据语义、可复核的逻辑计划，以及未来可受控嵌入的宿主边界。
+Pebble 不与 DuckDB 比速度、不与 Polars 比算子数量，也不宣称哈希能证明业务结果正确。它是编译器学习项目：以唯一且可测试的数据语义、可复核的逻辑计划、多后端（DuckDB / native / MLIR / AOT）为主线，掌握编译器开发流程与架构。
 
 一句话理论方向（目标而非既成事实）：**最小的一阶、带依赖细化、具有可判定等价片段的有限多重集查询语言。**
 
@@ -19,12 +19,12 @@ Pebble 不与 DuckDB 比速度、不与 Polars 比算子数量，也不宣称哈
 
 ## 1. 目标与保证矩阵
 
-### 1.1 用户与产品形态
+### 1.1 项目目标与定位（2026-12-26 修订）
 
-- **首要用户**：需要在数据平台中接受并执行受限用户变换的低代码/数据产品厂商。
-- **溢价用户**：需要可审计、可复现数据管线的受监管团队。
-- **产品形态**：编译器库 + Schema/策略校验 + 可插拔多后端适配器（DuckDB 先行）+ 受控宿主 SDK + 证据工件。（原 M2 审批签名与独立 verifier 于 2026-12-26 移至特性分支 `feature/approval-signing`。）
-- **不是**：代理服务、通用查询引擎、容器/微虚拟机的替代品。
+- **第一目标**：通过从 0 到 1 的编译器实现，理解并掌握编译器开发流程与架构，以及具体的 MLIR / LLVM 工程实践。
+- **教学载体**：一门小型数据变换 DSL + 手写前端 + canonical HIR + 四后端（DuckDB SQL 对照 / Rust 解释器 / MLIR JIT / LLVM AOT）+ 哈希证据链。
+- **工程形态**：工作区多 crate 编译器与教程；`docs/tutorial/` 章节与实现、测试互锁。
+- **不做**：产品化功能堆料；审批签名与独立 verifier（在特性分支 `feature/approval-signing`）、LaTeX 审计视图、Cranelift/back-end 占位目录等非主线内容不进入主干；不做代理服务、通用查询引擎、容器/微虚拟机替代品。
 
 ### 1.2 保证矩阵（禁止混用「终止 / 安全 / 完整性 / 正确性」）
 
@@ -35,7 +35,7 @@ Pebble 不与 DuckDB 比速度、不与 Polars 比算子数量，也不宣称哈
 | 计划确定性 | 相同源码、Schema lock、语义与编译器版本产生相同 canonical HIR/hash | 规范序列化，禁止时间戳/HashMap 顺序进入摘要 |
 | 审批完整性 | HIR、Schema、生成 SQL、后端版本等可绑定到 manifest；篡改可检测 | 真实性需签名与可信分发；审批签名与独立 verifier 已移至特性分支，主干只保证完整性/一致性 |
 | 执行请求一致性 | receipt 可核对本次提交的执行工件与已审 manifest | DuckDB 可自行重写逻辑/物理计划 |
-| 数学可读性 | 同一 HIR 可导出关系代数/LaTeX 视图 | **LaTeX 不是执行正确性证明** |
+| 计划可读性 | 同一 HIR 可导出 `plan.txt`（HIR dump）与 canonical SQL，用于人读调试 | **可读视图不是执行正确性证明**（原 LaTeX 审计视图已于 2026-12-26 移除） |
 | 结果正确性 | 不证明业务逻辑「算对了」；仅以语义一致性测试降低编译/后端差集 | 编译器与指定版本 DuckDB 在 TCB 内 |
 | 安全嵌入 | MVP 只缩小不可信代码面，不承诺进程内硬隔离 | 取消、OOM、配额、故障隔离与恶意负载测试未完成 |
 
@@ -87,7 +87,7 @@ MemoryTable("orders") as o
 
 四幕验收：
 
-1. `pebble build`：输出 canonical HIR hash、DuckDB SQL、最小单向 LaTeX/代数视图。
+1. `pebble build`：输出 canonical HIR hash、DuckDB SQL、HIR dump（`plan.txt`）与 manifest/receipt 工件。（原 LaTeX 审计视图已于 2026-12-26 移除。）
 2. `pebble run --receipt run.json`：指定 DuckDB 执行，记录 manifest、实际 SQL hash、引擎版本和输入校验结果。
 3. `pebble verify`：核对已审工件与本次执行请求一致。
 4. 反例：只改格式/注释，hash 不变；改 `10000→9999` 或篡改 receipt，verify 失败；字段拼错则编译期拒绝且不生成计划。
@@ -105,16 +105,16 @@ MemoryTable("orders") as o
 **延期**
 
 - v0.1.1：~~`having`、少量有明确转换矩阵的 `cast`~~（已完成，教程第 11 章）、更多字符串函数、join/distinct/write/print 硬化、完整 Schema 版本仓库。
-- 更晚：通用 `cast`、全部时间函数、`coalesce/nullif/ifnull`、`substr`、`split`（必须与数组一起）、LaTeX 往返、完整资源配额/沙箱。MLIR 原生后端按 §3.3、§6.4 路线持续推进。
+- 更晚：通用 `cast`、全部时间函数、`coalesce/nullif/ifnull`、`substr`、`split`（必须与数组一起）、完整资源配额/沙箱。MLIR/LLVM 原生后端按 §3.3、§6.4 路线持续推进。
 - **路线修订（2026-11-28）**：Polars 第二外部后端**取消**——原生后端直上 MLIR；跨后端语义差集测试矩阵改由「DuckDB 后端 vs 差分参考实现」承担，并在 MLIR 后端落地时扩展为「DuckDB vs MLIR」对拍。
 
 原则：**砍功能，不砍保留功能的语义。**
 
 ### 3.3 后续里程碑
 
-- ~~**M2**~~（2026-12-26 从主干移除，保存在特性分支 `feature/approval-signing`）：证据工件签名（ed25519）与独立 verifier；canonical HIR 反序列化 roundtrip 保留在主干；LaTeX 往返仅在语义覆盖完整后开展。
+- ~~**M2**~~（2026-12-26 从主干移除，保存在特性分支 `feature/approval-signing`）：证据工件签名（ed25519）与独立 verifier；canonical HIR 反序列化 roundtrip 保留在主干。
 - **M3**：宿主 SDK、取消/配额/输出限制、恶意查询测试；Arrow 仅作为必要的宿主交换格式引入。
-- **M4：MLIR 原生执行后端（主路线）**：`HIR → Pebble Physical Plan → native BackendArtifact`（工件哈希对象为 canonical 物理计划文本，非机器码）；先完成表达式 JIT 与受控执行原型，再按真实负载和可信性需求决定是否建设完整原生执行器；届时引入列式内核与 storage。**Cranelift 降为研究对照**（非产品路线），保留 crate 供基准对比。
+- **M4：MLIR 原生执行后端（主路线）**：`HIR → Pebble Physical Plan → native BackendArtifact`（工件哈希对象为 canonical 物理计划文本，非机器码）；先完成表达式 JIT 与受控执行原型，再按真实负载和可信性需求决定是否建设完整原生执行器；届时引入列式内核与 storage。~~Cranelift 研究对照~~（2026-12-26 起主干移除占位目录，不再保留 crate；专注 MLIR / LLVM）。
 - **M4-AOT 路线修订（2026-12-04）**：原生执行器的建设决定启动，**AOT 升为必达形态**——`pebble compile` 产出 `pipeline.exe = 查询专属机器码（.o）+ pebble-runtime 静态库`，与 clang 链接 CRT 同构。JIT 保留为交互模式与差分神谕（对标 CPython/PyPy/Nuitka 三形态并存）。落地顺序：AOT 骨架先行（复用 jit_expr 的纯 arith/func IR 与 packed-i128 ABI，降级为 LLVM IR 后发射 `.o` 落盘）→ 表达式全集 + 批处理入口 ABI → 行级算子进 IR（`scf.for` 列式批循环）→ 聚合状态机进 IR → sort/take 与输出 → `pebble compile` 与证据链收口。审计边界不变：**被审工件仍是 canonical MLIR 文本（bit-stable）；机器码是派生工件**，运行时经 receipt 绑定实际 exe 哈希，二进制内嵌计划哈希自证来源。
 - **M5**：2–3 个设计伙伴共创，以证据链或安全嵌入的单一必杀指标验收。
 
@@ -221,8 +221,8 @@ Pebble source
 分阶段扩展：
 
 1. **M0/M1：DuckDB SQL 首发后端**，先闭环证据链与语义一致性，不另写解释器。
-2. **M4：MLIR 原生后端（主路线）**，引入 Pebble Physical Plan；`artifact_hash` 对 canonical 物理计划文本（MLIR 的输入）计算，不对机器码（Cranelift/MLIR 输出非 bit 稳定）。原生后端可直接控制物理执行，因此审计边界与外部引擎后端分别定义。
-3. **Cranelift：研究对照**（2026-11-28 降级），保留 crate 用于 JIT 基准对比，非产品路线。
+2. **M4：MLIR 原生后端（主路线）**，引入 Pebble Physical Plan；`artifact_hash` 对 canonical 物理计划文本（MLIR 的输入）计算，不对机器码（LLVM/MLIR 输出非 bit 稳定）。原生后端可直接控制物理执行，因此审计边界与外部引擎后端分别定义。
+3. ~~**Cranelift：研究对照**~~（2026-12-26 起主干移除占位目录，不保留 crate；仅保留 MLIR / LLVM 路线）。
 
 M0/M1 不做：多后端同时首发、另写解释器、Arrow 全栈、自研 parquet/storage。外部引擎观测到的 EXPLAIN 只能作为 receipt 附件，不冒充 Pebble 决策层。MLIR 原型在 M4 前可独立构建与跑基准，不阻塞首发后端。
 
@@ -252,7 +252,7 @@ receipt 记录 manifest hash、实际提交 SQL hash、引擎版本、输入校�
 
 ### 6.4 Crate 取舍
 
-保留 parser、semantics、hir、diagnostic、driver、可插拔 backend 接口、最小 latex；新增 `pebble-duckdb`，Schema lock 先为模块。`pebble-cranelift` / `pebble-mlir` 保留在长期 workspace 路线与独立研究构建中，M0/M1 不进入默认交付依赖；M4 逐步接入 Physical Plan、原生 BackendArtifact 和性能/语义基准。
+保留 parser、semantics、hir、diagnostic、driver、可插拔 backend 接口；新增 `pebble-duckdb`，Schema lock 先为模块。`pebble-mlir` 在 workspace 中按 M4 路线逐步接入 Physical Plan、原生 BackendArtifact 和性能/语义基准。（2026-12-26 注：`pebble-latex`、`pebble-cranelift`、`pebble-backend` 占位目录已从主干移除。）
 
 ---
 
@@ -274,7 +274,7 @@ receipt 记录 manifest hash、实际提交 SQL hash、引擎版本、输入校�
 - `pebble-hir`：typed HIR + 稳定 FieldId/SourceId + canonical 序列化/SHA-256 + Schema lock + BackendArtifact/Manifest/Receipt/verify。
 - `pebble-semantics`：解析域、严格 null 传播、判空 lowering、Kleene、NN(p) 收缩、checked-null 与 SEM-016 常量定义域、聚合签名、历史作用域区分 SEM-001/012；多错误报告与毒化（第 9 章）。
 - `pebble-duckdb`：canonical SQL（threads=1）、IS NOT NULL、HUGEINT checked 守卫、f64 isfinite/+0.0 规范化、round ties-to-even、NULLS LAST、group/distinct 值同一性。
-- `pebble-latex`：最小单向 σ/ε/π/γ/τ/topN 审计视图。
+- ~~`pebble-latex`：最小单向 σ/ε/π/γ/τ/topN 审计视图~~（2026-12-26 移除）。
 - `pebble-driver`：`build` / `run` / `verify` / `lock` 四个子命令与四幕验收（含 TOCTOU 数据哈希、RUN-001 f64 预检、RUN-003 工件缺失）。
 - `pebble-parser` + `pebble-diagnostic`（第 8 章）：解析器错误恢复——同步点 + 括号栈，多错误一次报告且一个根因只报一次（残骸模式下试探解析，恢复本身不制造诊断）；词法错误占位 token；`parse() -> Result<Program, PartialAst>` 以类型执行「带伤的 AST 不进语义层」；提示只说与所遇 token 相容的话；表达式嵌套（64 层）与原子数（256 个）上限，避免栈溢出；诊断按源码位置排序并附汇总行（行号二分查找，最多显示 100 条）；Span 统一为 UTF-8 字节偏移（修复中文注释导致的定位漂移/崩溃）。
 
@@ -289,7 +289,7 @@ v0.1.1（2026-11-27，教程第 11 章）：`having` 是语法糖，lowering 成
 同批修复（都是「对的程序编译不过」或「语义差集」）：常量表达式里的内置函数调用被误报为 SEM-016；混合类型的常量除零（`1.5 / 0`）未被诊断；`trim` 沿用 DuckDB 默认行为、不去制表符。
 ~~已知语义差集~~（**2026-12-14 已定稿并消除**，见 §7.10）：`lower` / `upper` 原规范写 Unicode 全映射、DuckDB 实现为简单映射。量化后决策为「锁定 Unicode 版本 + Pebble 内置简单映射表 + 双后端从表实现」。
 
-下一步（按序，2026-11-28 修订）：~~M2~~（已完成，2026-12-26 移至特性分支 `feature/approval-signing`）→ ~~威胁模型与恶意查询测试集~~（✅ ch13）→ 更多语义边界测试（Kleene 反例矩阵、除零/溢出动态用例）→ v0.1.1 剩余项（字符串函数、join/distinct/write/print 硬化、Schema 版本仓库）与 `lower`/`upper` 差集的决定 → ~~M3 宿主 SDK 与资源配额~~（✅ ch13）→ M4 MLIR 原生后端（主路线；Cranelift 研究对照）→ M5 设计伙伴。Polars 第二后端已取消。M4 增补 AOT 必达目标并重排章节地图（2026-12-04），见 §3.3「M4-AOT 路线修订」。
+下一步（按序，2026-11-28 修订）：~~M2~~（已完成，2026-12-26 移至特性分支 `feature/approval-signing`）→ ~~威胁模型与恶意查询测试集~~（✅ ch13）→ 更多语义边界测试（Kleene 反例矩阵、除零/溢出动态用例）→ v0.1.1 剩余项（字符串函数、join/distinct/write/print 硬化、Schema 版本仓库）与 `lower`/`upper` 差集的决定 → ~~M3 宿主 SDK 与资源配额~~（✅ ch13）→ M4 MLIR/LLVM 原生后端（主路线；Cranelift 占位已移除）→ M5 设计伙伴。Polars 第二后端已取消。M4 增补 AOT 必达目标并重排章节地图（2026-12-04），见 §3.3「M4-AOT 路线修订」。
 
 ### 7.2 M2 执行状态（2026-11-28；2026-12-26 移至特性分支）
 

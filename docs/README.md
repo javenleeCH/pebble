@@ -62,5 +62,5 @@
 2. 先写/改样例，再文法和语义规则，再实现；禁止用后端默认行为填补规范空白。
 3. 每个保留语法必须有唯一类型与取值规则，并通过 null、溢出、空输入和作用域反例测试。
 4. MVP 先闭环 DuckDB 证据链；多后端不得反向分裂语言语义。
-5. Cranelift/MLIR 属 M4 正式原生后端路线，研究原型和基准可先行，但不阻塞 DuckDB 首发。
+5. MLIR/LLVM 是 M4 正式原生后端路线；Cranelift 占位目录、LaTeX 审计视图与审批签名/独立 verifier 不进入主干（签名/verifier 保存在特性分支 `feature/approval-signing`）。
 6. **教程驱动**：任何实现改动与对应教程章节同一 commit 更新（滞后不得超过一章）；commit 格式 `<type>(ch<N>-<crate>): 摘要`；每章结束时的代码必须 `cargo test` 全绿。

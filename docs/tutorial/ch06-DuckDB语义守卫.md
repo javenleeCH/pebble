@@ -220,7 +220,7 @@ n 个算子的流水线，就在调用栈上叠 n 层。两万个 `.filter` 连�
 | 场景 | 办法 | 例子 |
 |---|---|---|
 | 递归深度由用户的嵌套决定，嵌套本身就是语言结构 | **设上限**，超过就报诊断 | 表达式嵌套 64 层（第 8 章） |
-| 节点已经排好拓扑序 | **自底向上**循环，结果存进数组 | SQL codegen、LaTeX 视图 |
+| 节点已经排好拓扑序 | **自底向上**循环，结果存进数组 | SQL codegen |
 | 要反向走，或者要判断有没有环 | **显式栈** | `Hir::validate` |
 
 ### 怎么测「会不会栈溢出」
@@ -233,7 +233,7 @@ std::thread::Builder::new()
     .spawn(move || { /* 给 2 000 个算子的流水线做 codegen */ })
 ```
 
-递归实现在 256 KiB 的栈上叠 2 000 层，必然溢出；迭代实现根本不碰栈。这条测试在修复前会让测试进程直接崩溃（`thread '<unknown>' has overflowed its stack`，CI 红灯），修复后 0.07 秒跑完。SQL codegen 和 LaTeX 视图各有一条（`crates/pebble-duckdb/tests/long_pipeline.rs`、`pebble-latex` 的单测）。
+递归实现在 256 KiB 的栈上叠 2 000 层，必然溢出；迭代实现根本不碰栈。这条测试在修复前会让测试进程直接崩溃（`thread '<unknown>' has overflowed its stack`，CI 红灯），修复后 0.07 秒跑完。SQL codegen 有一条（`crates/pebble-duckdb/tests/long_pipeline.rs`）。
 
 ### 诚实的边界：引擎也有上限（已在第 10 章解决）
 

@@ -381,11 +381,6 @@ pub fn cmd_build(
         "validations",
     )?;
     write("plan.txt", hir.dump().as_bytes(), "HIR dump")?;
-    write(
-        "plan.algebra.tex",
-        pebble_latex::latex_document(&hir).as_bytes(),
-        "algebra view",
-    )?;
 
     Ok(BuildSummary {
         out_dir: out_dir.to_path_buf(),

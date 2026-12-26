@@ -153,7 +153,7 @@ cargo test -p pebble-mlir
 | | DuckDB 后端 | MLIR 原生后端（M4 展望） |
 |---|---|---|
 | 工件 | canonical SQL 文本 | canonical MLIR 文本 |
-| 执行者 | DuckDB（外部引擎） | Pebble 自身（或 Cranelift JIT） |
+| 执行者 | DuckDB（外部引擎） | Pebble 自身（MLIR JIT） |
 | 「审=跑」的边界 | 不可宣称：DuckDB 重写物理计划 | **可宣称**：物理计划由 Pebble 生成并哈希绑定 |
 | 信任基 | DuckDB 的优化器 + 执行器 | Pebble 自身的 MLIR lowering 正确性 |
 | 独立引擎兜底 | 有（DuckDB 是独立实现） | **没有**——需要独立核验路径（原 M2 verifier 在特性分支） |

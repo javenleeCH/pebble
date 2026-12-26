@@ -14,7 +14,7 @@
 
 ## 为什么 join 是「硬化」而不是「加功能」
 
-join 在 parser、semantics、HIR、canonical 序列化、DuckDB codegen、LaTeX、预算模型里**早就存在**——但从没有被端到端验证过：native 端直接返回「尚未实现」，DuckDB 端只有零星的证据链测试。v0.1.1 清单里的「join 硬化」指的是这件事：不是让它「能跑」，而是让它**在每条路径上都被证明语义一致**。
+join 在 parser、semantics、HIR、canonical 序列化、DuckDB codegen、预算模型里**早就存在**——但从没有被端到端验证过：native 端直接返回「尚未实现」，DuckDB 端只有零星的证据链测试。v0.1.1 清单里的「join 硬化」指的是这件事：不是让它「能跑」，而是让它**在每条路径上都被证明语义一致**。
 
 真正动手后才发现，硬化 join 会牵出四个此前没人碰过的角落——本章一半篇幅是这些发现。
 

@@ -1,7 +1,7 @@
 //! pebble-hir：typed Logical HIR、Schema lock、BackendArtifact、Manifest/Receipt、
 //! canonical 序列化与内容寻址哈希。
 //!
-//! HIR 是所有后端（DuckDB SQL / LaTeX / 未来原生）的唯一输入边界。
+//! HIR 是所有后端（DuckDB SQL / native 运行时 / MLIR）的唯一输入边界。
 //! Span 仅用于诊断；canonical 序列化剔除 Span、注释与别名拼写。
 
 pub mod canonical;

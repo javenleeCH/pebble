@@ -3,7 +3,7 @@
 //! 承诺边界（design-decisions §1.2）：
 //! - manifest/receipt 证明“本次执行请求与已审工件严格绑定”；
 //! - 不证明外部引擎物理计划等于 HIR，也不证明业务结果正确；
-//! - LaTeX 是同一 HIR 的可读视图，不是执行正确性证明。
+//! - plan.txt（HIR dump）是同一 HIR 的可读视图，不是执行正确性证明。
 
 use crate::Hash;
 use serde::{Deserialize, Serialize};

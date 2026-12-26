@@ -13,7 +13,6 @@
 | `pebble-hir` | lock 哈希稳定性与篡改检测、manifest/receipt 绑定、工件哈希确定性；`cast` 以标签 `V` 编码且该标签在全部编码中独一无二（第 11 章） |
 | `pebble-semantics` | M0 lowering + 哈希确定性、注释不影响 hash（含中文注释）、语义变更改变 hash、流敏收缩、聚合签名、SEM/SCH 错误矩阵（001/003/004/005/007/008/010/011/012/014/016、SCH-001/002/004）；**多错误报告与毒化**（12 项）：每个用例断言完整的错误列表——独立元素逐个检查、毒化的名字不再报（裸名 / 别名限定 / 覆盖）、坏 select 仍裁剪作用域、缺 lock 时停止；**having 与 cast**（第 11 章，9 项）：参考实现的取值表、checked-null 类型规则、四种之外的转换报 SEM-003 且带提示、常量 cast 只在必然失败时诊断、常量内置调用不再误报、`having` 与 `filter` 哈希相同、位置 / 谓词 / 作用域 / 非空收缩逐项与 `filter` 一致 |
 | `pebble-duckdb` | canonical SQL 前言（threads=1）、判空 IS NOT NULL、sum checked 守卫（HUGEINT 范围）、nulls last、f64 规范化、round ties-to-even；`extend` / `join` 直接接在源后面时的 SELECT 列表（回归：曾分别报「无来源」与生成 `SELECT , …`）；**融合规则**（第 10 章，7 项）：单个算子的流水线 SQL 正文与 v1 逐字相同、连续 `filter` 共用一个 WHERE、AND 树平衡（两万个谓词 15 层）、`filter` 只在引用的列来自 FROM 时并入、`select` / `sort` 并入而 `take` 不并、`take` / `distinct` / 聚合是屏障、`join` 层吸收其后的算子；第 11 章：紧跟聚合的 `filter` 成为 `HAVING`（子句顺序、聚合输出替换成表达式、只吸收紧跟的那个）、四种 `cast` 的守卫结构、`trim` 的 25 个 White_Space 码点 |
-| `pebble-latex` | LaTeX 转义；长流水线的代数视图不需要调用栈（在 256 KiB 栈的线程里给 2000 个算子出视图）；`cast` 在审计视图里写成 `\mathrm{cast}_{目标类型}` |
 
 ## 诊断集成测试（pebble-driver/tests/diagnostics.rs）
 
