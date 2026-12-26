@@ -6,7 +6,7 @@
 
 > **M0 最小可验证核已跑通**（`cargo test` 全绿，端到端在 DuckDB 1.4.x 验证）：build → run → verify 四幕证据链，
 > 语义变更使旧审批失效、注释变更不影响哈希、数据篡改（TOCTOU）与非有限 f64 输入均被拒绝。
-> 运行 `cargo run -p pebble-driver -- build examples/00_m0_revenue.pebble --locks tests/locks` 开始。
+> 运行 `cargo install --path crates/pebble-driver --locked` 安装命令，然后 `pebble build examples/00_m0_revenue.pebble --locks tests/locks` 开始（见[新手入门](docs/新手入门.md)）。
 >
 > **第 8 章（解析器错误恢复）已完成**：一次编译报出全部词法/语法错误（按源码位置排序，末尾附汇总行），
 > 并修复了中文注释导致的诊断定位漂移/崩溃。试试 [tests/fixtures/diagnostics/multi_error.pebble](tests/fixtures/diagnostics/multi_error.pebble)，教程见 [`docs/tutorial/ch08-解析器错误恢复.md`](docs/tutorial/ch08-解析器错误恢复.md)。
@@ -25,6 +25,7 @@
 
 | 产物 | 位置 |
 |---|---|
+| **🆕 新手入门（第一次接触 Pebble 从这里开始）** | [`docs/新手入门.md`](docs/新手入门.md) |
 | **从 0 到 1 系列教程（推荐入口，教程驱动开发）** | [`docs/tutorial/README.md`](docs/tutorial/README.md) |
 | 定位与取舍 | [`rationale.md`](rationale.md) |
 | **v3 设计定稿（目标/边界/功能/语法/语义/技术路线）** | [`docs/design-decisions.md`](docs/design-decisions.md) |
@@ -39,33 +40,42 @@
 
 ## 快速上手
 
+先安装一次（Cargo 只在这一步用；之后直接敲 `pebble`，不需要再带 cargo）：
+
+```powershell
+cargo install --path crates/pebble-driver --locked     # 安装 pebble
+cargo install --path crates/pebble-verifier --locked  # 安装独立核验器 pebble-verifier
+```
+
+> 不想装到全局：`cargo build -p pebble-driver --locked` 后，把下面的 `pebble` 换成 `.\target\debug\pebble.exe`（Linux/macOS：`target/debug/pebble`），`pebble-verifier` 同理。完整的新手步骤见 [docs/新手入门.md](docs/新手入门.md)。
+
 ```text
 # 0. 审批密钥（一次性；seed 即私钥，保密）
-cargo run -p pebble-driver -- keygen --out approver.json
+pebble keygen --out approver.json
 
 # 1. Schema lock（schema-as-code；样例的 lock 已在 tests/locks 备好）
-cargo run -p pebble-driver -- lock table tests/data/orders.csv order_id:i64 status:string amount:i64? score:f64 customer_id:string --out tests/locks/orders_csv.lock.json
+pebble lock table tests/data/orders.csv order_id:i64 status:string amount:i64? score:f64 customer_id:string --out tests/locks/orders_csv.lock.json
 
 # 2. build：canonical HIR/hash + DuckDB SQL + manifest
-cargo run -p pebble-driver -- build examples/00_m0_revenue.pebble --locks tests/locks
+pebble build examples/00_m0_revenue.pebble --locks tests/locks
 
 # 3. sign（M2）：审批签名——顺序固定 build → sign → run，回执绑定的才是已审版本
-cargo run -p pebble-driver -- sign examples/target/pebble/00_m0_revenue/manifest.json --key approver.json
+pebble sign examples/target/pebble/00_m0_revenue/manifest.json --key approver.json
 
 # 4. run：TOCTOU 数据哈希核对 + f64 有限值预检 + 提交已审工件 → receipt
-cargo run -p pebble-driver -- run examples/target/pebble/00_m0_revenue
+pebble run examples/target/pebble/00_m0_revenue
 
 # 5. verify：APPROVED PLAN == EXECUTED PLAN（--pubkey 同时核验签名）
-cargo run -p pebble-driver -- verify examples/target/pebble/00_m0_revenue/manifest.json examples/target/pebble/00_m0_revenue/receipt.json --pubkey approver.json
+pebble verify examples/target/pebble/00_m0_revenue/manifest.json examples/target/pebble/00_m0_revenue/receipt.json --pubkey approver.json
 
 # 6. 独立核验（审计员视角：不加载编译器，只凭工件 + 外部公钥）
-cargo run -p pebble-verifier -- examples/target/pebble/00_m0_revenue --pubkey approver.json
+pebble-verifier examples/target/pebble/00_m0_revenue --pubkey approver.json
 
 # 7.（可选）资源配额：最坏情况输出超过 N 行即拒绝构建（ch13）
-cargo run -p pebble-driver -- build examples/00_m0_revenue.pebble --locks tests/locks --quota-rows 1000000
+pebble build examples/00_m0_revenue.pebble --locks tests/locks --quota-rows 1000000
 
 # 8.（可选）执行超时：到期杀引擎 → RUN-004（ch13）
-cargo run -p pebble-driver -- run examples/target/pebble/00_m0_revenue --timeout-secs 30
+pebble run examples/target/pebble/00_m0_revenue --timeout-secs 30
 ```
 
 ## 五条红线
