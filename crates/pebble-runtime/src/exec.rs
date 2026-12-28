@@ -11,7 +11,7 @@
 //!
 //! ch20：骨架改为 **DAG 感知**（按算子 id 取输入）、**多源**（locator → CSV）、
 //! **HashJoin**（等值键提取 + 全谓词复核；无等值键时诚实退化为嵌套循环）。
-//! 只支持 inner join——与 DuckDB codegen 的 `INNER JOIN … ON` 对齐。
+//! 只支持 inner join——按语言语义取两侧键非 null 且相等的行对。
 
 use crate::eval::{Row, Value, eval_expr};
 use pebble_hir::{AggFunc, PhysicalOperator, PhysicalPlan, THirExpr};
@@ -318,8 +318,17 @@ pub fn execute_plan_with<E: ExprEngine>(
                     for (expr, desc) in keys {
                         let va = eval_field_or(engine, expr, a).unwrap_or(Value::Null);
                         let vb = eval_field_or(engine, expr, b).unwrap_or(Value::Null);
-                        let cmp = compare_values(&va, &vb);
-                        let cmp = if *desc { cmp.reverse() } else { cmp };
+                        // nulls last 是绝对值规则：desc 只反转非空值的比较方向，
+                        // 不得把 null 翻到最前面（P0 排序规范）。
+                        let cmp = match (&va, &vb) {
+                            (Value::Null, Value::Null) => std::cmp::Ordering::Equal,
+                            (Value::Null, _) => std::cmp::Ordering::Greater,
+                            (_, Value::Null) => std::cmp::Ordering::Less,
+                            _ => {
+                                let c = compare_values(&va, &vb);
+                                if *desc { c.reverse() } else { c }
+                            }
+                        };
                         if cmp != std::cmp::Ordering::Equal {
                             return cmp;
                         }

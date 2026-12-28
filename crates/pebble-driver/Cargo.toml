@@ -13,7 +13,6 @@ pebble-diagnostic = { path = "../pebble-diagnostic" }
 pebble-parser = { path = "../pebble-parser" }
 pebble-hir = { path = "../pebble-hir" }
 pebble-semantics = { path = "../pebble-semantics" }
-pebble-duckdb = { path = "../pebble-duckdb" }
 pebble-mlir = { path = "../pebble-mlir" }
 # ch24：write 终端的 CSV 渲染（宿主层落盘，不经编译器 crate）
 pebble-runtime = { path = "../pebble-runtime" }

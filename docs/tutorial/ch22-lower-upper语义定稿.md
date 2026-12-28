@@ -1,5 +1,7 @@
 # 第 22 章 lower/upper 语义定稿（M4）：量化、拍板与守卫
 
+> **2026-12-28 历史说明**：DuckDB 后端已从主干移除（保存在特性分支 `feature/duckdb-backend`）。本章中涉及 DuckDB SQL / CLI / parquet 对比的内容仅作历史与语义参考；当前可运行主线为 `native`（默认）/ `native-jit`（MLIR）/ `aot`（LLVM），被审工件为 canonical HIR。
+
 > 对应文件：`crates/pebble-hir/src/case_map.rs`、`crates/pebble-duckdb/src/lib.rs`（`case_macros`）、
 > `crates/pebble-runtime/src/eval.rs`、`crates/pebble-driver/src/lib.rs`（RUN-005）、
 > `docs/draft/spec/04-expressions.md` §4.8。

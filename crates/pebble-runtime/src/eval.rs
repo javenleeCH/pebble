@@ -2,7 +2,7 @@
 //!
 //! 这是「原生执行」的最小可信证明：
 //! - 表达式层：严格 null 传播、Kleene 逻辑、checked-null、cast——全部对着规范实现
-//! - 差分测试：同一流水线走 DuckDB 和 native，结果必须逐行一致
+//! - 差分测试：同一流水线走 native 解释器、MLIR JIT 与 AOT，结果必须逐行一致
 //!
 //! MLIR 文本（ch14）是审计工件；melior 编译是后续步骤——本章的求值器
 //! 证明「语义正确」，melior 证明「编译路径可走通」，两者互补。
@@ -354,22 +354,74 @@ fn eval_cast(v: Value, to: &Type) -> Result<Value, EvalError> {
         (Value::I64(a), Type::F64) => Ok(Value::F64(a as f64)),
         (Value::F64(a), Type::I64) => {
             // f64→i64：取偶取整，越界为 null（05 章 cast 规则）
-            if a.is_finite() && a >= i64::MIN as f64 && a <= i64::MAX as f64 {
-                Ok(Value::I64(round_ties_to_even(a) as i64))
+            let r = round_ties_to_even(a);
+            // 2^63 在 f64 中精确可表示；i64 值域是 [-2^63, 2^63)，上界必须开区间。
+            if r.is_finite() && (-9223372036854775808.0..9223372036854775808.0).contains(&r) {
+                Ok(Value::I64(r as i64))
             } else {
                 Ok(Value::Null)
             }
         }
-        (Value::Str(s), Type::I64) => match s.trim().parse::<i64>() {
-            Ok(v) => Ok(Value::I64(v)),
-            Err(_) => Ok(Value::Null),
+        (Value::Str(s), Type::I64) => match parse_i64_strict(&s) {
+            Some(v) => Ok(Value::I64(v)),
+            None => Ok(Value::Null),
         },
-        (Value::Str(s), Type::F64) => match s.trim().parse::<f64>() {
-            Ok(v) if v.is_finite() => Ok(Value::F64(v)),
-            _ => Ok(Value::Null),
+        (Value::Str(s), Type::F64) => match parse_f64_strict(&s) {
+            // 与参考实现一致：有限值；-0.0 归一化为 +0.0（05 §5.1）。
+            Some(v) => Ok(finite_or_null(v)),
+            None => Ok(Value::Null),
         },
         (v, _) => Ok(v), // 同类型 cast 是恒等
     }
+}
+
+/// `string → i64`：只接受 `[+-]?[0-9]+`（ASCII，不 trim）。与 `pebble_semantics::cast` 同规则。
+fn parse_i64_strict(s: &str) -> Option<i64> {
+    let body = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if body.is_empty() || !body.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<i64>().ok()
+}
+
+/// `string → f64`：只接受 `[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?`，不 trim。
+/// 与 `pebble_semantics::cast::parse_f64_strict` 同规则。
+fn parse_f64_strict(s: &str) -> Option<f64> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    if i < bytes.len() && matches!(bytes[i], b'+' | b'-') {
+        i += 1;
+    }
+    let digits = |i: &mut usize| {
+        let start = *i;
+        while *i < bytes.len() && bytes[*i].is_ascii_digit() {
+            *i += 1;
+        }
+        *i > start
+    };
+    let int_digits = digits(&mut i);
+    let mut frac_digits = false;
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        frac_digits = digits(&mut i);
+    }
+    if !int_digits && !frac_digits {
+        return None;
+    }
+    if i < bytes.len() && matches!(bytes[i], b'e' | b'E') {
+        i += 1;
+        if i < bytes.len() && matches!(bytes[i], b'+' | b'-') {
+            i += 1;
+        }
+        if !digits(&mut i) {
+            return None;
+        }
+    }
+    if i != bytes.len() {
+        return None;
+    }
+    let v = s.parse::<f64>().ok()?;
+    v.is_finite().then_some(if v == 0.0 { 0.0 } else { v })
 }
 
 /// f64 结果非有限 → null；-0.0 → +0.0（05 章 f64 规范化）。

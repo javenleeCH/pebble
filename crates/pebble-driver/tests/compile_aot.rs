@@ -4,11 +4,11 @@
 //! 1. compile 产出 exe + compile.json；
 //! 2. exe 自报的计划哈希等于已审 manifest 的 hir_hash；
 //! 3. `run --backend aot` 的回执绑定 exe 哈希，引擎记 `aot`；
-//! 4. AOT 的输出与解释器、DuckDB 一致（三方差分）。
+//! 4. AOT 的输出与解释器、MLIR JIT 一致。
 
 #![cfg(feature = "mlir-jit")]
 
-use pebble_driver::{RunOutcome, cmd_compile, cmd_run, cmd_run_aot, cmd_run_native};
+use pebble_driver::{RunOutcome, cmd_compile, cmd_run_aot, cmd_run_native};
 use pebble_hir::{LockField, LockSource, LockType, SchemaLock};
 use std::path::PathBuf;
 use std::sync::Once;
@@ -25,28 +25,6 @@ fn repo() -> PathBuf {
 
 fn set_repo_cwd() {
     CWD.call_once(|| std::env::set_current_dir(repo()).expect("CWD"));
-}
-
-fn find_duckdb() -> Option<PathBuf> {
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let exe = dir.join(if cfg!(windows) {
-                "duckdb.exe"
-            } else {
-                "duckdb"
-            });
-            if exe.exists() {
-                return Some(exe);
-            }
-        }
-    }
-    let tools = repo().join("tools");
-    for name in ["duckdb.exe", "duckdb"] {
-        if tools.join(name).exists() {
-            return Some(tools.join(name));
-        }
-    }
-    None
 }
 
 fn data_lines(out: &RunOutcome) -> Vec<String> {
@@ -140,7 +118,7 @@ fn compile_produces_exe_and_aot_receipt_binds_it() {
         return;
     };
     let locks_dir = out.parent().unwrap();
-    let summary = cmd_compile(&src, locks_dir, &out, None, None).expect("compile 应成功");
+    let summary = cmd_compile(&src, locks_dir, &out, None).expect("compile 应成功");
     assert!(
         summary.exe_path.exists(),
         "exe 应存在: {}",
@@ -153,24 +131,27 @@ fn compile_produces_exe_and_aot_receipt_binds_it() {
     let receipt: pebble_hir::ExecutionReceipt =
         serde_json::from_str(&std::fs::read_to_string(&aot.receipt_path).unwrap()).unwrap();
     assert_eq!(receipt.actual_engine.name, "aot", "回执的引擎必须记 aot");
+    let manifest: pebble_hir::ExecutionManifest =
+        serde_json::from_str(&std::fs::read_to_string(out.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(
-        receipt.submitted_artifact_hash, summary.record.exe_hash,
-        "回执绑定的必须是 exe 哈希（被审对象是 exe）"
+        receipt.submitted_artifact_hash, manifest.artifact_hash,
+        "回执绑定的是已审 canonical HIR 工件哈希"
     );
+    assert_eq!(manifest.artifact_hash, summary.record.hir_hash);
     assert!(
         matches!(receipt.status, pebble_hir::ExecutionStatus::Ok),
         "回执状态应为 Ok"
     );
 }
 
-/// AOT 的输出与解释器、DuckDB 一致（三方差分）。
+/// AOT 的输出与解释器一致（MLIR/JIT/AOT 全程共享同一份已审 HIR）。
 #[test]
-fn aot_output_matches_interpreter_and_duckdb() {
+fn aot_output_matches_interpreter() {
     let Some((src, out)) = setup("diff") else {
         return;
     };
     let locks_dir = out.parent().unwrap();
-    let _ = cmd_compile(&src, locks_dir, &out, None, None).expect("compile");
+    let _ = cmd_compile(&src, locks_dir, &out, None).expect("compile");
 
     let aot = cmd_run_aot(&out).expect("run aot");
     assert!(aot.ok, "AOT 失败: {:?}", aot.output_summary);
@@ -188,18 +169,6 @@ fn aot_output_matches_interpreter_and_duckdb() {
         aot_lines, native_lines,
         "AOT ≡ 解释器\n  AOT={aot_lines:?}\n  native={native_lines:?}"
     );
-
-    let Some(duckdb) = find_duckdb() else {
-        eprintln!("跳过 DuckDB 对拍：未找到 CLI");
-        return;
-    };
-    let duck = cmd_run(&out, Some(&duckdb), None).expect("DuckDB run");
-    assert!(duck.ok, "DuckDB 失败: {:?}", duck.output_summary);
-    assert_eq!(
-        data_lines(&duck),
-        native_lines,
-        "DuckDB ≡ 解释器（排序已在程序里）"
-    );
 }
 
 /// exe 被换掉 → run --backend aot 必须拒绝（TOCTOU：exe 哈希与 compile.json 不符）。
@@ -209,7 +178,7 @@ fn tampered_exe_is_rejected() {
         return;
     };
     let locks_dir = out.parent().unwrap();
-    let summary = cmd_compile(&src, locks_dir, &out, None, None).expect("compile");
+    let summary = cmd_compile(&src, locks_dir, &out, None).expect("compile");
 
     // 改一个字节（不破坏 PE 结构也要能被抓到——哈希对内容敏感）
     let mut bytes = std::fs::read(&summary.exe_path).expect("读 exe");
@@ -243,7 +212,7 @@ fn pure_field_program_compiles_and_runs() {
         return;
     };
     let locks_dir = out.parent().unwrap();
-    let summary = cmd_compile(&src, locks_dir, &out, None, None).expect("纯字段程序应编译成功");
+    let summary = cmd_compile(&src, locks_dir, &out, None).expect("纯字段程序应编译成功");
     assert_eq!(
         summary.record.expr_count, 0,
         "纯字段程序没有可编的表达式——expr_count 必须为 0"

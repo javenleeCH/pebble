@@ -1,5 +1,7 @@
 # 第 14 章 MLIR 原生后端初探（M4）：Physical Plan 与 MLIR 文本工件
 
+> **2026-12-28 历史说明**：DuckDB 后端已从主干移除（保存在特性分支 `feature/duckdb-backend`）。本章中涉及 DuckDB SQL / CLI / parquet 对比的内容仅作历史与语义参考；当前可运行主线为 `native`（默认）/ `native-jit`（MLIR）/ `aot`（LLVM），被审工件为 canonical HIR。
+
 > 对应文件：`crates/pebble-hir/src/physical.rs`（Physical Plan 层）、`crates/pebble-mlir/src/lib.rs`（MLIR 文本生成）、
 > `crates/pebble-hir/src/manifest.rs`（BackendArtifact::NativeMlir）。
 > 前置阅读：ch06「信任边界」。（原 ch12 签名与 verifier 已移至特性分支 `feature/approval-signing`。）

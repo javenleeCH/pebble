@@ -12,7 +12,7 @@
 //! 归一化说明：DuckDB `-csv` 把 null 渲染成**空串**，native 渲染成 `null`——
 //! 两者都归一化成 `NULL` 再比。其余字段逐字比（格式差异正是要抓的分叉）。
 
-use pebble_driver::{RunOutcome, cmd_build, cmd_run, cmd_run_native};
+use pebble_driver::{RunOutcome, cmd_build, cmd_run_native};
 use pebble_hir::{LockField, LockSource, LockType, SchemaLock};
 use std::path::PathBuf;
 use std::sync::Once;
@@ -29,28 +29,6 @@ fn repo() -> PathBuf {
 
 fn set_repo_cwd() {
     CWD.call_once(|| std::env::set_current_dir(repo()).expect("CWD"));
-}
-
-fn find_duckdb() -> Option<PathBuf> {
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let exe = dir.join(if cfg!(windows) {
-                "duckdb.exe"
-            } else {
-                "duckdb"
-            });
-            if exe.exists() {
-                return Some(exe);
-            }
-        }
-    }
-    let tools = repo().join("tools");
-    for name in ["duckdb.exe", "duckdb"] {
-        if tools.join(name).exists() {
-            return Some(tools.join(name));
-        }
-    }
-    None
 }
 
 /// 取回执里的数据行（跳过「N 行结果：」前缀行）。
@@ -111,14 +89,6 @@ fn three_way_opt(
     with_jit: bool,
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
     set_repo_cwd();
-    let duckdb = match find_duckdb() {
-        Some(d) => d,
-        None => {
-            eprintln!("跳过：未找到 duckdb CLI");
-            return (vec![], vec![], vec![]);
-        }
-    };
-
     let dir = repo().join("target").join("pebble-it-matrix").join(tag);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -144,14 +114,11 @@ fn three_way_opt(
     std::fs::write(&src, program.replace("{CSV}", &locator)).unwrap();
 
     let out = dir.join("build");
-    cmd_build(&src, &dir, &out, None, None).expect("build");
+    cmd_build(&src, &dir, &out, None).expect("build");
 
-    let duck = cmd_run(&out, Some(&duckdb), None).expect("DuckDB run");
-    assert!(duck.ok, "DuckDB 执行失败: {:?}", duck.output_summary);
     let native = cmd_run_native(&out).expect("native run");
     assert!(native.ok, "native 执行失败: {:?}", native.output_summary);
 
-    let duck_lines: Vec<String> = data_lines(&duck).iter().map(|l| norm(l)).collect();
     let native_lines: Vec<String> = data_lines(&native).iter().map(|l| norm(l)).collect();
 
     #[cfg(feature = "mlir-jit")]
@@ -168,17 +135,13 @@ fn three_way_opt(
         native_lines.clone()
     };
 
-    // 三方两两一致
+    // 解释器与机器码一致（若启用 JIT）
     assert_eq!(
-        duck_lines, native_lines,
-        "DuckDB ≠ 解释器\n  DuckDB={duck_lines:?}\n  native={native_lines:?}"
-    );
-    assert_eq!(
-        duck_lines, jit_lines,
-        "DuckDB ≠ 机器码\n  DuckDB={duck_lines:?}\n  JIT={jit_lines:?}"
+        native_lines, jit_lines,
+        "解释器 ≠ 机器码\n  native={native_lines:?}\n  JIT={jit_lines:?}"
     );
 
-    (duck_lines, native_lines, jit_lines)
+    (native_lines.clone(), native_lines, jit_lines)
 }
 
 /// 9 行数据：覆盖 Kleene (T/F/N)×(T/F/N) 全部 9 格 + i64 溢出/除零 + f64 非有限/零值。

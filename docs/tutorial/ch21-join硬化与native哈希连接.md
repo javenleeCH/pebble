@@ -1,5 +1,7 @@
 # 第 21 章 join 硬化与 native HashJoin（M4）：DAG 执行与第五个硬化发现
 
+> **2026-12-28 历史说明**：DuckDB 后端已从主干移除（保存在特性分支 `feature/duckdb-backend`）。本章中涉及 DuckDB SQL / CLI / parquet 对比的内容仅作历史与语义参考；当前可运行主线为 `native`（默认）/ `native-jit`（MLIR）/ `aot`（LLVM），被审工件为 canonical HIR。
+
 > 对应文件：`crates/pebble-hir/src/physical.rs`、`crates/pebble-runtime/src/exec.rs`、
 > `crates/pebble-mlir/tests/{physical_dag,join_differential}.rs`、
 > `crates/pebble-driver/tests/realtime_diff.rs`（join 三方差分）。

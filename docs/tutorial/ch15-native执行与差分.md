@@ -1,5 +1,7 @@
 # 第 15 章 Native 执行与跨后端差分（M4）
 
+> **2026-12-28 历史说明**：DuckDB 后端已从主干移除（保存在特性分支 `feature/duckdb-backend`）。本章中涉及 DuckDB SQL / CLI / parquet 对比的内容仅作历史与语义参考；当前可运行主线为 `native`（默认）/ `native-jit`（MLIR）/ `aot`（LLVM），被审工件为 canonical HIR。
+
 > 对应文件：`crates/pebble-mlir/src/{eval,exec}.rs`、`crates/pebble-mlir/tests/differential.rs`。
 > 前置阅读：ch14（Physical Plan 与 MLIR 文本）、ch04（P0 语义）、ch06（DuckDB 守卫）。
 

@@ -1,7 +1,7 @@
 //! Unicode 16.0.0 逐码点**简单**大小写映射（Simple_Lowercase / Simple_Uppercase_Mapping）。
 //!
 //! 单一事实源：`lower` / `upper` 的语义由本表定义，**两个后端都从它实现**——
-//! DuckDB 侧用 `translate` 宏守卫收敛到本表（见 pebble-duckdb），native 侧直接查表。
+//! native 运行时、常量折叠与 JIT/AOT 共用本表。
 //! 不依赖执行引擎或 rustc 自带的 Unicode 表版本——那会随升级漂移，
 //! 破坏「同一份 manifest 可复现」的承诺（ch22 量化：引擎版本差异占 225/254）。
 //!
@@ -2995,45 +2995,6 @@ pub fn upper(s: &str) -> String {
     s.chars().map(simple_upper).collect()
 }
 
-// ---------- DuckDB 守卫参数（ch22）----------
-
-/// 生成 DuckDB `translate(s, from, to)` 守卫的 `(from, to)`——**小写方向**。
-///
-/// 语义即本表本身：from = 全部有小写映射的码点，to = 各自的目标。
-/// DuckDB 侧**完全不用**引擎自带的 `lower()`——它的表随版本漂移
-/// （ch22 量化：版本差异占 225/254），且「在 lower() 之后修正差异码点」
-/// 会误伤本来正确的字符（把 A→B 的修正应用到原本就是 B 的输入上）。
-/// `translate` 逐码点一对一替换，恰好就是简单映射的形状。
-pub fn lower_translate_args() -> (String, String) {
-    static ARGS: std::sync::LazyLock<(String, String)> =
-        std::sync::LazyLock::new(|| build_translate_args(true));
-    ARGS.clone()
-}
-
-/// 同 [`lower_translate_args`]，**大写方向**。
-pub fn upper_translate_args() -> (String, String) {
-    static ARGS: std::sync::LazyLock<(String, String)> =
-        std::sync::LazyLock::new(|| build_translate_args(false));
-    ARGS.clone()
-}
-
-fn build_translate_args(lower: bool) -> (String, String) {
-    let mut from = String::new();
-    let mut to = String::new();
-    for &(cp, lo, up) in CASE_MAP {
-        let target = if lower { lo } else { up };
-        if target == cp {
-            continue; // 恒等：不需要出现在守卫里
-        }
-        // 表里只含有效标量值（见 tests::targets_are_valid_scalar_values）
-        if let (Some(c), Some(t)) = (char::from_u32(cp), char::from_u32(target)) {
-            from.push(c);
-            to.push(t);
-        }
-    }
-    (from, to)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3088,7 +3049,7 @@ mod tests {
     /// Unicode 16.0 的新增映射（此前版本恒等）——守卫必须覆盖它们。
     #[test]
     fn unicode16_additions_present() {
-        // U+1C89 → lower U+1C8A（Unicode 16 新增；DuckDB 1.4.1 的表里恒等）
+        // U+1C89 → lower U+1C8A（Unicode 16 新增）
         assert_eq!(simple_lower('\u{1C89}'), '\u{1C8A}');
         // U+10D50 → lower U+10D70（Garay 文字，Unicode 16 新增）
         assert_eq!(simple_lower('\u{10D50}'), '\u{10D70}');

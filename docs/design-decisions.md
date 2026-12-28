@@ -1,8 +1,8 @@
 # Pebble 设计定稿（目标 / 边界 / 功能 / 语法）
 
-> 状态：**v3 定稿**（2026-11-23，第二轮专家评审后修订）。取代 v2 及旧草稿中的冲突表述。
+> 状态：**v3 设计记录**（2026-11-23 定稿）；实现已推进到 M4-AOT 收口。**2026-12-28 更新：DuckDB 后端、审批签名/独立 verifier、LaTeX 审计视图均已从主干移除**（分别保存在 `feature/duckdb-backend` / `feature/approval-signing` 或历史提交）；下文涉及 DuckDB SQL/codegen/parquet、签名、LaTeX 的段落保留为设计历史，当前主线为 native / MLIR JIT / LLVM AOT + canonical HIR 证据链（见 README 与 docs/新手入门.md）。
 > 评审依据：`docs/review-2026-11-23.md`、`docs/review-r2-2026-11-23.md`。
-> 当前仍是设计定稿，**原型尚未开始，不得把目标描述为已验证能力**。
+> 设计目标与已验证能力的边界以 §7 的记录为准。
 > 原则：每个保留特性必须有唯一语义；「可信」必须拆成可验证性质、明确假设与信任基。
 
 ---
@@ -11,7 +11,7 @@
 
 > **Pebble 是面向离线批结构化数据的可信变换语言与嵌入式编译器 SDK：把源码、Schema 快照、规范化逻辑计划、生成的执行工件和运行回执连接成可独立核对的证据链。**
 
-Pebble 不与 DuckDB 比速度、不与 Polars 比算子数量，也不宣称哈希能证明业务结果正确。它是编译器学习项目：以唯一且可测试的数据语义、可复核的逻辑计划、多后端（DuckDB / native / MLIR / AOT）为主线，掌握编译器开发流程与架构。
+Pebble 不与 DuckDB 比速度、不与 Polars 比算子数量，也不宣称哈希能证明业务结果正确。它是编译器学习项目：以唯一且可测试的数据语义、可复核的逻辑计划、多后端（native / MLIR JIT / LLVM AOT）为主线，掌握编译器开发流程与架构。
 
 一句话理论方向（目标而非既成事实）：**最小的一阶、带依赖细化、具有可判定等价片段的有限多重集查询语言。**
 
@@ -22,9 +22,9 @@ Pebble 不与 DuckDB 比速度、不与 Polars 比算子数量，也不宣称哈
 ### 1.1 项目目标与定位（2026-12-26 修订）
 
 - **第一目标**：通过从 0 到 1 的编译器实现，理解并掌握编译器开发流程与架构，以及具体的 MLIR / LLVM 工程实践。
-- **教学载体**：一门小型数据变换 DSL + 手写前端 + canonical HIR + 四后端（DuckDB SQL 对照 / Rust 解释器 / MLIR JIT / LLVM AOT）+ 哈希证据链。
+- **教学载体**：一门小型数据变换 DSL + 手写前端 + canonical HIR + 三后端（Rust 解释器 / MLIR JIT / LLVM AOT）+ 哈希证据链。
 - **工程形态**：工作区多 crate 编译器与教程；`docs/tutorial/` 章节与实现、测试互锁。
-- **不做**：产品化功能堆料；审批签名与独立 verifier（在特性分支 `feature/approval-signing`）、LaTeX 审计视图、Cranelift/back-end 占位目录等非主线内容不进入主干；不做代理服务、通用查询引擎、容器/微虚拟机替代品。
+- **不做**：产品化功能堆料；DuckDB 外部引擎后端（在特性分支 `feature/duckdb-backend`）、审批签名与独立 verifier（在特性分支 `feature/approval-signing`）、LaTeX 审计视图、Cranelift/back-end 占位目录等非主线内容不进入主干；不做代理服务、通用查询引擎、容器/微虚拟机替代品。
 
 ### 1.2 保证矩阵（禁止混用「终止 / 安全 / 完整性 / 正确性」）
 

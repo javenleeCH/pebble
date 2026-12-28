@@ -341,14 +341,3 @@ pub fn run_plan(
 ) -> Result<NativeResult, String> {
     execute_plan_with(engine, plan, &crate::exec::single_source(plan, csv_text)?)
 }
-
-/// 结果渲染为 CSV 文本（含表头）——**与 write 终端同一条渲染规则**
-/// （[`crate::csv_out::render_csv_duckdb`]）：null → 裸空、空串 → `""`、
-/// 含 `,`/`"`/换行的字符串加引号（ch24 与 DuckDB 逐字节对拍定下的约定）。
-///
-/// exe 的 stdout 必须与 native 路径的输出摘要逐字一致——2026-12-18 的全量
-/// AOT 巡检抓到过这里的分歧（旧实现把 null 打成 `null` 字面量，native 打裸空，
-/// fusion_demo 逐字节对拍当场破）。
-pub fn render_csv(result: &NativeResult) -> String {
-    crate::csv_out::render_csv_duckdb(result)
-}

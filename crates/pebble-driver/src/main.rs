@@ -1,4 +1,4 @@
-//! pebble CLI：build / run / verify / lock。
+//! pebble CLI：build / run / verify / lock / compile。
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -7,7 +7,7 @@ use std::path::PathBuf;
 #[command(
     name = "pebble",
     version,
-    about = "Pebble 可信数据变换编译器（M0）：canonical HIR + DuckDB SQL + 证据链"
+    about = "Pebble 编译器学习项目：canonical HIR + native / MLIR JIT / LLVM AOT + 证据链"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -16,7 +16,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// 编译：源码 → canonical HIR/hash + DuckDB SQL 工件 + manifest
+    /// 编译：源码 → canonical HIR/hash + manifest（被审工件即 canonical HIR）
     Build {
         /// Pebble 源文件
         file: PathBuf,
@@ -26,9 +26,6 @@ enum Cmd {
         /// 输出目录（默认 target/pebble/<stem>）
         #[arg(long)]
         out: Option<PathBuf>,
-        /// pin DuckDB 精确版本（run/verify 校验实际引擎版本）
-        #[arg(long)]
-        pin_duckdb: Option<String>,
         /// ch13：静态预算配额——最坏情况输出行数超过 N 即拒绝构建（SEM-018）
         #[arg(long)]
         quota_rows: Option<u64>,
@@ -43,25 +40,16 @@ enum Cmd {
         /// 输出目录（默认 target/pebble/<stem>）
         #[arg(long)]
         out: Option<PathBuf>,
-        /// pin DuckDB 精确版本
-        #[arg(long)]
-        pin_duckdb: Option<String>,
         /// 静态预算配额（SEM-018）
         #[arg(long)]
         quota_rows: Option<u64>,
     },
-    /// 执行：数据哈希核对 + f64 预检 + 提交工件 → receipt
+    /// 执行：数据哈希核对 + canonical HIR 核对 + 原生后端执行 → receipt
     Run {
-        /// build 输出目录（含 manifest.json / plan.sql / validations.json）
+        /// build 输出目录（含 manifest.json / canonical.hir / plan.txt）
         build_dir: PathBuf,
-        /// duckdb CLI 路径（默认 PATH 或 tools/duckdb.exe）
-        #[arg(long)]
-        duckdb: Option<PathBuf>,
-        /// ch13：执行超时秒数，到期杀引擎 → RUN-004（宁可取消，不可失控）
-        #[arg(long)]
-        timeout_secs: Option<u64>,
-        /// 执行后端：duckdb | native | native-jit | aot
-        #[arg(long, default_value = "duckdb")]
+        /// 执行后端：native（默认）| native-jit | aot
+        #[arg(long, default_value = "native")]
         backend: String,
     },
     /// 核对：已审 manifest == 本次执行提交的工件？
@@ -109,11 +97,10 @@ fn dispatch() -> i32 {
             file,
             locks,
             out,
-            pin_duckdb,
             quota_rows,
         } => {
             let out = out.unwrap_or_else(|| pebble_driver::default_out_dir(&file));
-            match pebble_driver::cmd_build(&file, &locks, &out, pin_duckdb, quota_rows) {
+            match pebble_driver::cmd_build(&file, &locks, &out, quota_rows) {
                 Ok(s) => {
                     println!("pebble build 完成");
                     println!("  out_dir        = {}", s.out_dir.display());
@@ -129,20 +116,17 @@ fn dispatch() -> i32 {
                 }
             }
         }
-        Cmd::Run {
-            build_dir,
-            duckdb,
-            timeout_secs,
-            backend,
-        } => {
-            let result = if backend == "native" {
-                pebble_driver::cmd_run_native(&build_dir)
-            } else if backend == "native-jit" {
-                pebble_driver::cmd_run_native_jit(&build_dir)
-            } else if backend == "aot" {
-                pebble_driver::cmd_run_aot(&build_dir)
-            } else {
-                pebble_driver::cmd_run(&build_dir, duckdb.as_deref(), timeout_secs)
+        Cmd::Run { build_dir, backend } => {
+            let result = match backend.as_str() {
+                "native" => pebble_driver::cmd_run_native(&build_dir),
+                "native-jit" => pebble_driver::cmd_run_native_jit(&build_dir),
+                "aot" => pebble_driver::cmd_run_aot(&build_dir),
+                other => {
+                    eprintln!(
+                        "[pebble] 未知后端 `{other}`（可选：native | native-jit | aot；DuckDB 后端已移除）"
+                    );
+                    return 1;
+                }
             };
             match result {
                 Ok(out) => {
@@ -168,11 +152,10 @@ fn dispatch() -> i32 {
             file,
             locks,
             out,
-            pin_duckdb,
             quota_rows,
         } => {
             let out = out.unwrap_or_else(|| pebble_driver::default_out_dir(&file));
-            match pebble_driver::cmd_compile(&file, &locks, &out, pin_duckdb, quota_rows) {
+            match pebble_driver::cmd_compile(&file, &locks, &out, quota_rows) {
                 Ok(s) => {
                     println!("pebble compile 完成");
                     println!("  out_dir        = {}", s.out_dir.display());

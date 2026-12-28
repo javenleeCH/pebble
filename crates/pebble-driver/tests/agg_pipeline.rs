@@ -5,7 +5,7 @@
 
 #![cfg(feature = "mlir-jit")]
 
-use pebble_driver::{RunOutcome, cmd_build, cmd_run, cmd_run_native};
+use pebble_driver::{RunOutcome, cmd_build, cmd_run_native};
 use pebble_hir::{LockField, LockSource, LockType, SchemaLock};
 use std::path::PathBuf;
 use std::sync::Once;
@@ -22,28 +22,6 @@ fn repo() -> PathBuf {
 
 fn set_repo_cwd() {
     CWD.call_once(|| std::env::set_current_dir(repo()).expect("CWD"));
-}
-
-fn find_duckdb() -> Option<PathBuf> {
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let exe = dir.join(if cfg!(windows) {
-                "duckdb.exe"
-            } else {
-                "duckdb"
-            });
-            if exe.exists() {
-                return Some(exe);
-            }
-        }
-    }
-    let tools = repo().join("tools");
-    for name in ["duckdb.exe", "duckdb"] {
-        if tools.join(name).exists() {
-            return Some(tools.join(name));
-        }
-    }
-    None
 }
 
 fn data_lines(out: &RunOutcome) -> Vec<String> {
@@ -106,7 +84,7 @@ fn build(
     let src = dir.join("pipeline.pebble");
     std::fs::write(&src, program.replace("{CSV}", &locator)).unwrap();
     let out = dir.join("build");
-    cmd_build(&src, &dir, &out, None, None).expect("build");
+    cmd_build(&src, &dir, &out, None).expect("build");
 
     let hir_bytes = std::fs::read(out.join("canonical.hir")).ok()?;
     let hir = pebble_hir::canonical::canonical_hir(&hir_bytes).ok()?;
@@ -171,21 +149,12 @@ fn numeric_group_by_hits_agg_batch_and_matches() {
         }
     }
 
-    // 与 DuckDB 一致
-    let Some(duckdb) = find_duckdb() else {
-        eprintln!("跳过 DuckDB 对拍：未找到 CLI");
-        return;
-    };
-    let duck = cmd_run(&out, Some(&duckdb), None).expect("DuckDB run");
-    assert!(duck.ok, "DuckDB 执行失败: {:?}", duck.output_summary);
+    // 端到端 native 运行（带 sort）：应成功并输出两组
     let native = cmd_run_native(&out).expect("native run");
     assert!(native.ok, "native 执行失败: {:?}", native.output_summary);
-    // 聚合输出顺序未定义（与 SQL 一致）——排序后比对
-    let mut duck_lines = data_lines(&duck);
     let mut native_lines = data_lines(&native);
-    duck_lines.sort();
     native_lines.sort();
-    assert_eq!(duck_lines, native_lines, "DuckDB ≡ 解释器（排序后）");
+    assert_eq!(native_lines.len(), 2, "两组聚合结果: {native_lines:?}");
 }
 
 /// 字符串分组键 → 回退行式（packed 装不下 ptr+len）。

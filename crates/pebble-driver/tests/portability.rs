@@ -8,7 +8,7 @@
 //! 本文件钉住三件事：
 //! 1. 语义层：不同书写 → 同一份 canonical HIR、同一个 hir_hash；
 //! 2. lock 层：反斜杠写的 lock 文件照样能读，且读出来与正斜杠 lock 归一；
-//! 3. 端到端：两种书写各 build 一次，manifest.hir_hash 与 plan.sql 完全一致。
+//! 3. 端到端：两种书写各 build 一次，manifest.hir_hash 与 canonical.hir 完全一致。
 
 use pebble_hir::{LockField, LockSource, LockType, SchemaLock};
 use pebble_parser::parse;
@@ -150,17 +150,20 @@ fn end_to_end_build_hashes_match_across_locator_spellings() {
         )
         .unwrap();
         let out = dir.join("build");
-        pebble_driver::cmd_build(&src, &locks_dir(), &out, None, None)
+        pebble_driver::cmd_build(&src, &locks_dir(), &out, None)
             .unwrap_or_else(|e| panic!("build {} 失败: {:?}", name, e));
         let manifest: pebble_hir::ExecutionManifest =
             serde_json::from_str(&std::fs::read_to_string(out.join("manifest.json")).unwrap())
                 .unwrap();
         manifest_hashes.push(manifest.hir_hash.clone());
-        plans.push(std::fs::read_to_string(out.join("plan.sql")).unwrap());
+        plans.push(std::fs::read(out.join("canonical.hir")).unwrap());
     }
     assert_eq!(
         manifest_hashes[0], manifest_hashes[1],
         "两种 locator 写法必须产出同一个 hir_hash"
     );
-    assert_eq!(plans[0], plans[1], "两种 locator 写法必须产出同一份 SQL");
+    assert_eq!(
+        plans[0], plans[1],
+        "两种 locator 写法必须产出同一份 canonical.hir"
+    );
 }

@@ -80,13 +80,13 @@ jobs:
           mkdir -p "dist/$STAGE" dist/release
           cp "target/$TARGET/release/$EXE" "dist/$STAGE/"
           cp README.md rationale.md "dist/$STAGE/"
-          # 运行期依赖说明：DuckDB CLI 不随包分发
+          # 运行期依赖说明：默认后端为内置 Rust 原生执行器，无需外部数据库
           cat > "dist/$STAGE/RUNTIME-DEPS.md" <<'EOF'
           # 运行期依赖
-          - `pebble run` 需要 DuckDB CLI（1.4+）：PATH 或 `tools/duckdb(.exe)`。
-            下载：https://duckdb.org/docs/install/ 或
-            https://github.com/duckdb/duckdb/releases
-          - 缺失 DuckDB 时 build/verify 仍可用；端到端执行会得到 RUN-003 回执。
+          - `pebble build` / `pebble run`（默认 native 后端）/ `pebble verify` 无外部依赖。
+          - `--backend native-jit` 与 `pebble compile`（AOT，LLVM）需要带 `mlir-jit` feature 构建的
+            `pebble` 以及本机 MLIR/LLVM 23 与 rustc/rlib；详见仓库 README 与 docs/新手入门.md。
+          - DuckDB 后端已从主干移除（历史版本保存在特性分支 feature/duckdb-backend）。
           EOF
           if [ "$FORMAT" = "tar.gz" ]; then
             tar -czf "dist/release/pebble-$VERSION-$TARGET.tar.gz" -C dist "$STAGE"
@@ -125,19 +125,18 @@ jobs:
           body: |
             ## pebble ${{ env.RELEASE_TAG }}
 
-            可信数据变换 DSL。本版冻结 v2 工件形态（codegen 融合 + HAVING + memory_limit 前言）——
-            此后任何工件形态改变必须升版本（design-decisions.md §7.1）。
+            编译器学习项目：手写前端 → canonical HIR → native / MLIR JIT / LLVM AOT。
 
             - **M0 证据链**：build / run / verify / lock，canonical HIR + 内容寻址
-            - **M3（v0.2 起）**：静态预算、配额拒绝（SEM-018）、超时与内存上限进 manifest
-            - **M4（进行中）**：`--backend native`（Rust 解释器）、MLIR IR 对象构建（melior）——JIT 尚未发布
+            - **原生后端**：`--backend native`（内置 Rust 解释器，默认）
+            - **MLIR / LLVM**：`--backend native-jit`（MLIR JIT）与 `pebble compile` + `--backend aot`（LLVM 机器码 + rustc 链接）
+            - **注**：DuckDB 后端与审批签名已移除，分别保存在特性分支 `feature/duckdb-backend` / `feature/approval-signing`
 
             ### 校验
             下载后请核对 `SHA256SUMS`：`sha256sum -c SHA256SUMS --ignore-missing`
 
             ### 运行期依赖
-            `pebble run` 需要 DuckDB CLI（1.4+），见包内 `RUNTIME-DEPS.md`；
-            `--backend native` 无外部引擎依赖。
+            默认 native 后端无外部引擎依赖，详见包内 `RUNTIME-DEPS.md`。
           fail_on_unmatched_files: true
           files: |
             dist/release/*

@@ -453,10 +453,20 @@ pub fn try_execute_batch(
         let desc_flags: Vec<bool> = chain.sort_keys.iter().map(|(_, d)| *d).collect();
         keyed.sort_by(|a, b| {
             for (i, (ka, kb)) in a.0.iter().zip(b.0.iter()).enumerate() {
-                let mut cmp = sort_compare(ka, kb);
-                if desc_flags.get(i).copied().unwrap_or(false) {
-                    cmp = cmp.reverse();
-                }
+                // nulls last 是绝对值规则：desc 只反转非空值的比较方向。
+                let cmp = match (ka, kb) {
+                    (Value::Null, Value::Null) => std::cmp::Ordering::Equal,
+                    (Value::Null, _) => std::cmp::Ordering::Greater,
+                    (_, Value::Null) => std::cmp::Ordering::Less,
+                    _ => {
+                        let c = sort_compare(ka, kb);
+                        if desc_flags.get(i).copied().unwrap_or(false) {
+                            c.reverse()
+                        } else {
+                            c
+                        }
+                    }
+                };
                 if cmp != std::cmp::Ordering::Equal {
                     return cmp;
                 }

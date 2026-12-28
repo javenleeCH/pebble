@@ -7,7 +7,7 @@
 
 #![cfg(feature = "mlir-jit")]
 
-use pebble_driver::{RunOutcome, cmd_build, cmd_run, cmd_run_native};
+use pebble_driver::{RunOutcome, cmd_build, cmd_run_native};
 use pebble_hir::{LockField, LockSource, LockType, SchemaLock};
 use std::path::PathBuf;
 use std::sync::Once;
@@ -24,28 +24,6 @@ fn repo() -> PathBuf {
 
 fn set_repo_cwd() {
     CWD.call_once(|| std::env::set_current_dir(repo()).expect("CWD"));
-}
-
-fn find_duckdb() -> Option<PathBuf> {
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let exe = dir.join(if cfg!(windows) {
-                "duckdb.exe"
-            } else {
-                "duckdb"
-            });
-            if exe.exists() {
-                return Some(exe);
-            }
-        }
-    }
-    let tools = repo().join("tools");
-    for name in ["duckdb.exe", "duckdb"] {
-        if tools.join(name).exists() {
-            return Some(tools.join(name));
-        }
-    }
-    None
 }
 
 fn data_lines(out: &RunOutcome) -> Vec<String> {
@@ -175,9 +153,7 @@ fn chain_to_terminal_hits_batch_and_matches_duckdb() {
             batch_result
                 .columns
                 .iter()
-                .map(|(fid, _)| {
-                    pebble_runtime::csv_out::render_row_duckdb(row, &[(*fid, String::new())])
-                })
+                .map(|(fid, _)| pebble_runtime::csv_out::render_row(row, &[(*fid, String::new())]))
                 .collect::<Vec<_>>()
                 .join("|")
         })
@@ -209,29 +185,24 @@ fn chain_to_terminal_hits_batch_and_matches_duckdb() {
         "批函数与解释器的行数必须一致"
     );
 
-    // 3. 与 DuckDB 一致（需要 duckdb CLI）
-    let Some(duckdb) = find_duckdb() else {
-        eprintln!("跳过 DuckDB 对拍：未找到 CLI");
-        return;
-    };
+    // 3. 端到端 native 与 JIT（批函数）行数一致
     let dir = repo().join("target").join("pebble-it-batch").join("hit");
     let out = dir.join("build");
-    let duck = cmd_run(&out, Some(&duckdb), None).expect("DuckDB run");
-    assert!(duck.ok, "DuckDB 执行失败: {:?}", duck.output_summary);
     let native = cmd_run_native(&out).expect("native run");
     assert!(native.ok, "native 执行失败: {:?}", native.output_summary);
-
-    let duck_lines = data_lines(&duck);
     let native_lines = data_lines(&native);
-    assert_eq!(duck_lines, native_lines, "DuckDB ≡ 解释器");
+    assert_eq!(
+        native_lines.len(),
+        batch_rows.len(),
+        "native 与批函数行数一致"
+    );
 
-    // JIT（批函数）与 DuckDB 的行数一致
     let jit = pebble_driver::cmd_run_native_jit(&out).expect("JIT run");
     assert!(jit.ok, "JIT 执行失败: {:?}", jit.output_summary);
     assert_eq!(
-        data_lines(&jit).len(),
-        duck_lines.len(),
-        "批函数路径的输出行数必须与 DuckDB 一致"
+        data_lines(&jit),
+        native_lines,
+        "JIT（批函数）与解释器输出必须一致"
     );
 }
 
@@ -313,7 +284,7 @@ fn build_with_csv(
     let src = dir.join("pipeline.pebble");
     std::fs::write(&src, program.replace("{CSV}", &locator)).unwrap();
     let out = dir.join("build");
-    cmd_build(&src, &dir, &out, None, None).expect("build");
+    cmd_build(&src, &dir, &out, None).expect("build");
 
     // canonical.hir → PhysicalPlan
     let hir_bytes = std::fs::read(out.join("canonical.hir")).ok()?;

@@ -1,12 +1,11 @@
 //! 工件目录的两条纪律：
 //!
 //! 1. **原子发布**：每个工件先写临时文件再 rename。这里能观察到的部分是——重复构建后
-//!    目录里没有 `.tmp-*` 残骸，且覆盖写（Windows 上 rename 覆盖已存在文件）确实生效；
-//!    观察不到的部分（旁路进程永远看不到半截文件）由实现方式本身保证。
-//! 2. **run 只跑已审工件**：`plan.sql` 与 manifest 记录的工件哈希不一致时，
-//!    引擎根本不会被启动——这条校验代码早就存在，这里第一次把它钉成回归。
+//!    目录里没有 `.tmp-*` 残骸，且覆盖写（Windows 上 rename 覆盖已存在文件）确实生效。
+//! 2. **run 只跑已审工件**：`canonical.hir` 与 manifest 记录的 HIR 哈希不一致时，
+//!    执行被拒绝并写出失败回执（RUN-003），verify 也不得 APPROVED。
 
-use pebble_driver::{RunOutcome, cmd_build, cmd_run, cmd_verify};
+use pebble_driver::{RunOutcome, cmd_build, cmd_run_native, cmd_verify};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
@@ -43,7 +42,6 @@ fn build_example(out: &Path) {
         &locks_dir(),
         out,
         None,
-        None,
     )
     .expect("build 应当成功");
 }
@@ -74,15 +72,26 @@ fn rebuilding_replaces_artifacts_without_leftovers() {
 }
 
 #[test]
-fn run_refuses_plan_sql_that_no_longer_matches_the_manifest() {
-    let out = sandbox("tampered-plan");
+fn run_refuses_hir_that_no_longer_matches_the_manifest() {
+    let out = sandbox("tampered-hir");
     build_example(&out);
-    // 篡改工件：run 的哈希核对发生在启动引擎之前，所以这里不需要真的 duckdb
-    std::fs::write(out.join("plan.sql"), "SELECT 1;\n").expect("tamper plan.sql");
-    let missing_engine = out.join("no-such-duckdb.exe");
 
-    let outcome: RunOutcome =
-        cmd_run(&out, Some(&missing_engine), None).expect("run 返回 outcome 而不是 Err");
+    // 造一份合法的、属于另一个程序的 canonical.hir，替换被审工件。
+    let alt_dir = out.join("alt");
+    std::fs::create_dir_all(&alt_dir).unwrap();
+    let alt_src = alt_dir.join("alt.pebble");
+    std::fs::write(
+        &alt_src,
+        "Table(\"tests/data/orders.csv\") as o\n  .select(o.order_id)\n  .collect()\n",
+    )
+    .unwrap();
+    let alt_out = out.join("alt-build");
+    cmd_build(&alt_src, &locks_dir(), &alt_out, None).expect("alt build");
+    std::fs::copy(alt_out.join("canonical.hir"), out.join("canonical.hir"))
+        .expect("tamper canonical.hir");
+
+    // 工件哈希核对发生在执行之前，所以不会读数据/执行；直接返回失败回执。
+    let outcome: RunOutcome = cmd_run_native(&out).expect("run 返回 outcome 而不是 Err");
     assert!(!outcome.ok, "篡改后的工件不得被执行");
 
     let receipt: pebble_hir::ExecutionReceipt =
@@ -92,13 +101,13 @@ fn run_refuses_plan_sql_that_no_longer_matches_the_manifest() {
         pebble_hir::ExecutionStatus::Failed { code, message } => {
             assert_eq!(code.as_str(), "RUN-003", "message: {message}");
             assert!(
-                message.contains("plan.sql"),
+                message.contains("canonical.hir"),
                 "失败消息必须指出是工件不一致: {message}"
             );
         }
         pebble_hir::ExecutionStatus::Ok => panic!("篡改工件不可能执行成功"),
     }
-    // 一致性核验也必须红：receipt 提交的是实际执行工件，与 manifest 记录的不一致
+    // 一致性核验也必须红：receipt 提交的是被篡改的 HIR 哈希，与 manifest 记录的不一致
     assert!(
         cmd_verify(&out.join("manifest.json"), &out.join("receipt.json")).is_err(),
         "篡改工件后 verify 不得 APPROVED"

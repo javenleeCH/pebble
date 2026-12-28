@@ -1,5 +1,7 @@
 # 第 19 章 JIT 接进执行管道（M4）：`--backend native-jit` 与三方闭环
 
+> **2026-12-28 历史说明**：DuckDB 后端已从主干移除（保存在特性分支 `feature/duckdb-backend`）。本章中涉及 DuckDB SQL / CLI / parquet 对比的内容仅作历史与语义参考；当前可运行主线为 `native`（默认）/ `native-jit`（MLIR）/ `aot`（LLVM），被审工件为 canonical HIR。
+
 > 对应文件：`crates/pebble-mlir/src/{jit_expr,exec}.rs`、`crates/pebble-driver/src/lib.rs`、
 > `crates/pebble-mlir/tests/jit_pipeline.rs`、`crates/pebble-driver/tests/realtime_diff.rs`。
 > 前置阅读：ch15（解释器与差分）、ch16（native 落地）、ch18（checked-null 机器码）。

@@ -5,12 +5,10 @@
 //! - **动态防线**（run 时取消）：超时杀引擎（RUN-004）、OOM 归类（RUN-004）
 //! - **运行时资源上限**（进 canonical SQL 前言，被审内容）：memory_limit
 
-use pebble_driver::{cmd_build, cmd_run};
+use pebble_driver::cmd_build;
 use pebble_hir::{ExecutionManifest, LockField, LockSource, LockType, SchemaLock};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
-
-mod support;
 
 static CWD: Once = Once::new();
 
@@ -75,8 +73,8 @@ fn budget_rejects_cross_join_over_quota() {
     let src = dir.join("pipeline.pebble");
     std::fs::write(&src, cross_join_program()).unwrap();
 
-    let failure = cmd_build(&src, &dir, &dir.join("out"), None, Some(50))
-        .expect_err("cross join 超配额必须被拒绝");
+    let failure =
+        cmd_build(&src, &dir, &dir.join("out"), Some(50)).expect_err("cross join 超配额必须被拒绝");
     assert!(
         failure.report.contains("SEM-018"),
         "实际输出:\n{}",
@@ -99,7 +97,7 @@ fn budget_passes_when_quota_sufficient() {
     std::fs::write(&src, cross_join_program()).unwrap();
 
     let out = dir.join("out");
-    cmd_build(&src, &dir, &out, None, Some(10000)).expect("配额恰好足够应通过");
+    cmd_build(&src, &dir, &out, Some(10000)).expect("配额恰好足够应通过");
     let manifest: ExecutionManifest =
         serde_json::from_str(&std::fs::read_to_string(out.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(manifest.estimated_max_output_rows, Some(10000));
@@ -132,8 +130,8 @@ fn budget_requires_all_sources_have_max_rows() {
     let src = dir.join("pipeline.pebble");
     std::fs::write(&src, cross_join_program()).unwrap();
 
-    let failure = cmd_build(&src, &dir, &dir.join("out"), None, Some(50))
-        .expect_err("缺 max_rows 时配额必须拒绝");
+    let failure =
+        cmd_build(&src, &dir, &dir.join("out"), Some(50)).expect_err("缺 max_rows 时配额必须拒绝");
     assert!(
         failure.report.contains("max_rows"),
         "报告应指出缺 max_rows:\n{}",
@@ -149,7 +147,7 @@ fn take_shrinks_bound_group_agg_is_rows() {
     let src = dir.join("pipeline.pebble");
     std::fs::write(&src, "Table(\"a.csv\") as a\n  .take(3)\n  .collect()\n").unwrap();
     let out = dir.join("out");
-    cmd_build(&src, &dir, &out, None, Some(3)).expect("take(3) 使预算 ≤ 3");
+    cmd_build(&src, &dir, &out, Some(3)).expect("take(3) 使预算 ≤ 3");
 
     let src2 = dir.join("global.pebble");
     std::fs::write(
@@ -158,7 +156,7 @@ fn take_shrinks_bound_group_agg_is_rows() {
     )
     .unwrap();
     let out2 = dir.join("out2");
-    cmd_build(&src2, &dir, &out2, None, Some(1)).expect("全局聚合预算 = 1");
+    cmd_build(&src2, &dir, &out2, Some(1)).expect("全局聚合预算 = 1");
 }
 
 #[test]
@@ -169,91 +167,11 @@ fn without_quota_budget_is_informative_not_enforced() {
     let src = dir.join("pipeline.pebble");
     std::fs::write(&src, "Table(\"a.csv\") as a\n  .collect()\n").unwrap();
     let out = dir.join("out");
-    cmd_build(&src, &dir, &out, None, None).expect("无配额正常构建");
+    cmd_build(&src, &dir, &out, None).expect("无配额正常构建");
     let manifest: ExecutionManifest =
         serde_json::from_str(&std::fs::read_to_string(out.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(manifest.estimated_max_output_rows, Some(7));
     assert_eq!(manifest.quota_rows, None);
-}
-
-#[test]
-fn memory_limit_is_in_canonical_sql_preamble() {
-    let dir = sandbox("memory-limit");
-    write_lock(&dir, &small_lock("a.csv", 10));
-    let src = dir.join("pipeline.pebble");
-    std::fs::write(&src, "Table(\"a.csv\") as a\n  .collect()\n").unwrap();
-    let out = dir.join("out");
-    cmd_build(&src, &dir, &out, None, None).expect("build");
-    let sql = std::fs::read_to_string(out.join("plan.sql")).unwrap();
-    assert!(
-        sql.contains("SET memory_limit = '512MB';"),
-        "memory_limit 必须进 canonical SQL 前言:\n{}",
-        sql
-    );
-    let manifest: ExecutionManifest =
-        serde_json::from_str(&std::fs::read_to_string(out.join("manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest.engine_config.memory_limit_mb, 512);
-}
-
-#[test]
-fn timeout_kills_engine_writes_run004() {
-    // 需要 duckdb；指向真实 duckdb，用极小的 timeout 让它被杀
-    let duckdb = support::duckdb_or_skip("超时杀引擎");
-    let Some(duckdb) = duckdb else {
-        return;
-    };
-    let dir = sandbox("timeout");
-    // 写一个真实的数据文件（必须在 build 之前——内容哈希进 manifest）；
-    // 绝对路径 + 正斜杠：Windows 反斜杠在 Pebble 字符串里是非法转义
-    let data_path = dir.join("a.csv").to_string_lossy().replace('\\', "/");
-    std::fs::write(&data_path, "id,name\n1,a\n2,b\n").unwrap();
-    write_lock(&dir, &small_lock(&data_path, 10));
-    let src = dir.join("pipeline.pebble");
-    std::fs::write(&src, format!("Table(\"{data_path}\") as a\n  .collect()\n")).unwrap();
-    let out = dir.join("out");
-    cmd_build(&src, &dir, &out, None, None).expect("build");
-
-    // timeout = 0 秒：进程一启动就被杀
-    let outcome = cmd_run(&out, Some(&duckdb), Some(0)).expect("run 返回 outcome");
-    assert!(!outcome.ok, "0 秒超时必须被杀");
-    let receipt: pebble_hir::ExecutionReceipt =
-        serde_json::from_str(&std::fs::read_to_string(out.join("receipt.json")).unwrap()).unwrap();
-    match receipt.status {
-        pebble_hir::ExecutionStatus::Failed { code, message } => {
-            assert_eq!(
-                code.as_str(),
-                "RUN-004",
-                "超时必须归 RUN-004（资源），实际 code={} message: {}",
-                code.as_str(),
-                message
-            );
-        }
-        pebble_hir::ExecutionStatus::Ok => panic!("超时被杀的执行不可能 Ok"),
-    }
-}
-
-#[test]
-fn oom_classified_as_run004() {
-    // 分类函数单测：OOM 关键词 → RUN-004；其他引擎错误 → RUN-003
-    let dir = sandbox("oom-classify");
-    write_lock(&dir, &small_lock("a.csv", 10));
-    let src = dir.join("pipeline.pebble");
-    std::fs::write(&src, "Table(\"a.csv\") as a\n  .collect()\n").unwrap();
-    let out = dir.join("out");
-    cmd_build(&src, &dir, &out, None, None).expect("build");
-    // 直接测试分类函数（同 crate 内私有函数 → 通过公开路径绕过；这里从 lib 导出测试）
-    assert_eq!(
-        pebble_driver::classify_engine_failure("Out of Memory Error: Allocation failed"),
-        pebble_hir::RunCode::ResourceExhausted
-    );
-    assert_eq!(
-        pebble_driver::classify_engine_failure("memory limit exceeded"),
-        pebble_hir::RunCode::ResourceExhausted
-    );
-    assert_eq!(
-        pebble_driver::classify_engine_failure("file not found: nope.csv"),
-        pebble_hir::RunCode::IoFailure
-    );
 }
 
 #[test]
@@ -266,8 +184,8 @@ fn budget_is_deterministic_and_cached() {
     std::fs::write(&src, cross_join_program()).unwrap();
     let out1 = dir.join("out1");
     let out2 = dir.join("out2");
-    cmd_build(&src, &dir, &out1, None, None).expect("build 1");
-    cmd_build(&src, &dir, &out2, None, None).expect("build 2");
+    cmd_build(&src, &dir, &out1, None).expect("build 1");
+    cmd_build(&src, &dir, &out2, None).expect("build 2");
     let m1: ExecutionManifest =
         serde_json::from_str(&std::fs::read_to_string(out1.join("manifest.json")).unwrap())
             .unwrap();

@@ -1,98 +1,23 @@
-//! BackendArtifact、ExecutionManifest、ExecutionReceipt 与 CanonicalConfig。
+//! ExecutionManifest、ExecutionReceipt 与证据链绑定。
 //!
 //! 承诺边界（design-decisions §1.2）：
 //! - manifest/receipt 证明“本次执行请求与已审工件严格绑定”；
-//! - 不证明外部引擎物理计划等于 HIR，也不证明业务结果正确；
-//! - plan.txt（HIR dump）是同一 HIR 的可读视图，不是执行正确性证明。
+//! - 被审工件是 canonical HIR（artifact_hash 即 hir_hash），各原生后端
+//!   （Rust 解释器 / MLIR JIT / LLVM AOT）消费同一份已审 HIR；
+//! - 不证明业务结果正确；plan.txt（HIR dump）是同一 HIR 的可读视图，
+//!   不是执行正确性证明。
 
 use crate::Hash;
 use serde::{Deserialize, Serialize};
 
-/// 后端身份。version 为实际/要求引擎版本（空串 = 不 pin）。
+/// 执行引擎身份：后端名 + 版本（由实际执行路径写入 receipt）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BackendIdentity {
     pub name: String,
     pub version: String,
 }
 
-/// 后端工件：编译产物，可冻结、哈希、复核。
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "backend", rename_all = "snake_case")]
-pub enum BackendArtifact {
-    /// DuckDB SQL 首发（M0/M1）。
-    DuckDbSql {
-        /// canonical SQL 文本（含 SET threads TO 1 前言）。
-        canonical_sql: String,
-    },
-    /// MLIR 文本（M4 初探，ch14）：HIR → Physical Plan → canonical MLIR 文本。
-    /// 哈希对象是文本（MLIR 输入），不是机器码——输出非 bit 稳定。
-    /// 尚不能执行（初探产物）：加入 `pebble build --emit mlir` 的时机在
-    /// MLIR 编译（melior/C 库）可用之后。
-    NativeMlir {
-        /// canonical MLIR 文本（标准 arith/func 方言，SSA 形式）。
-        canonical_mlir: String,
-    },
-}
-
-impl BackendArtifact {
-    pub fn canonical_bytes(&self) -> Vec<u8> {
-        match self {
-            BackendArtifact::DuckDbSql { canonical_sql } => {
-                // 域分隔前缀带形态版本：v1（每算子一层子查询）与 v2（行级算子融合）
-                // 的工件不可能得到相同的哈希，旧审批因此不可能被误用到新构建上
-                let mut b = b"pebble-backend-artifact/duckdb-sql/v2\0".to_vec();
-                b.extend_from_slice(canonical_sql.as_bytes());
-                b
-            }
-            BackendArtifact::NativeMlir { canonical_mlir } => {
-                // 域分隔：MLIR 文本工件与 SQL 工件不可能碰撞
-                let mut b = b"pebble-backend-artifact/native-mlir/v1\0".to_vec();
-                b.extend_from_slice(canonical_mlir.as_bytes());
-                b
-            }
-        }
-    }
-
-    pub fn artifact_hash(&self) -> Hash {
-        Hash::of_bytes("pebble-backend-artifact-v1", &self.canonical_bytes())
-    }
-
-    pub fn backend_identity(&self) -> BackendIdentity {
-        let name = match self {
-            BackendArtifact::DuckDbSql { .. } => "duckdb-sql",
-            BackendArtifact::NativeMlir { .. } => "native-mlir",
-        };
-        BackendIdentity {
-            name: name.into(),
-            version: String::new(),
-        }
-    }
-}
-
-/// 规范引擎配置。全部字段进入 canonical SQL 前言与 manifest——配置即被审内容：
-/// - threads=1 保证浮点聚合求值顺序确定性（ch06）；
-/// - memory_limit（ch13）是运行时资源防线之一，上限必须在审批时可见。
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct CanonicalConfig {
-    pub threads: u32,
-    #[serde(default = "default_memory_limit_mb")]
-    pub memory_limit_mb: u32,
-}
-
-fn default_memory_limit_mb() -> u32 {
-    512
-}
-
-impl Default for CanonicalConfig {
-    fn default() -> Self {
-        CanonicalConfig {
-            threads: 1,
-            memory_limit_mb: 512,
-        }
-    }
-}
-
-/// 终端选项快照：进入 manifest，不得在 codegen 后另加未审批目标。
+/// 终端选项快照：进入 manifest，不得在编译/执行后另加未经审批的目标。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CanonicalTerminalOptions {
@@ -122,13 +47,9 @@ pub struct ExecutionManifest {
     pub dataset_identities: Vec<DatasetIdentity>,
     pub semantics_version: String,
     pub compiler_version: String,
-    pub backend: BackendIdentity,
+    /// 被审工件的哈希：canonical HIR 的内容哈希（与 hir_hash 相同）。
     pub artifact_hash: String,
-    pub engine_config: CanonicalConfig,
     pub terminal_options: CanonicalTerminalOptions,
-    /// 如非空：run 时实际引擎版本必须与其一致，否则 verify 失败。
-    #[serde(default)]
-    pub engine_version_requirement: String,
     /// ch13（M3 资源配额）：静态成本模型的最坏情况输出行数上界。
     /// None = 有源未声明 max_rows，无法建立预算（此时配额检查无法执行）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,11 +61,11 @@ pub struct ExecutionManifest {
 }
 
 impl ExecutionManifest {
-    pub const MANIFEST_VERSION: u32 = 1;
+    /// v2（2026-12-28）：DuckDB 移除后，被审工件由 SQL 工件变为 canonical HIR。
+    pub const MANIFEST_VERSION: u32 = 2;
 
     /// manifest 的规范字节。
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        // serde 结构体字段顺序稳定；BTree 确保集合顺序稳定。
         serde_json::to_vec(self).expect("manifest 序列化")
     }
 
@@ -157,13 +78,13 @@ impl ExecutionManifest {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunCode {
-    /// f64 输入含 NaN/±∞（RUN-001）
+    /// f64 输入含 NaN/±∞（RUN-001；原 DuckDB 预检使用，DuckDB 移除后不再由 run 产生）
     NonFiniteInput,
     /// 输入 Schema 校验失败（RUN-002）
     SchemaValidation,
-    /// 终端 IO / 宿主输出失败（RUN-003）
+    /// 终端 IO / 宿主输出失败 / 工件不一致（RUN-003）
     IoFailure,
-    /// 取消 / OOM / 配额耗尽（RUN-004）
+    /// 取消 / OOM / 资源耗尽（RUN-004，保留码）
     ResourceExhausted,
     /// 已审 manifest 的语义版本与本二进制不一致（RUN-005，ch22）
     SemanticsMismatch,
@@ -181,14 +102,6 @@ impl RunCode {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct InputValidation {
-    /// 校验对象身份（如 “f64 列 orders.amount”）。
-    pub subject: String,
-    pub ok: bool,
-    pub detail: String,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ExecutionStatus {
@@ -201,9 +114,8 @@ pub struct ExecutionReceipt {
     pub receipt_version: u32,
     pub manifest_hash: String,
     pub submitted_artifact_hash: String,
-    /// 实际执行引擎及其版本（来自引擎自报）。
+    /// 实际执行引擎及其版本：native-rust / native-jit / aot。
     pub actual_engine: BackendIdentity,
-    pub input_validation: Vec<InputValidation>,
     pub status: ExecutionStatus,
     /// 终端回显：collect/print 的行数与写出文件；失败时为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -211,7 +123,8 @@ pub struct ExecutionReceipt {
 }
 
 impl ExecutionReceipt {
-    pub const RECEIPT_VERSION: u32 = 1;
+    /// v2（2026-12-28）：移除 DuckDB 预检专用的 input_validation 字段。
+    pub const RECEIPT_VERSION: u32 = 2;
 }
 
 /// verify：核对“已审 manifest == 本次执行提交的工件”。
@@ -236,14 +149,6 @@ pub fn verify(manifest: &ExecutionManifest, receipt: &ExecutionReceipt) -> Resul
             receipt.submitted_artifact_hash, manifest.artifact_hash
         ));
     }
-    if !manifest.engine_version_requirement.is_empty()
-        && receipt.actual_engine.version != manifest.engine_version_requirement
-    {
-        problems.push(format!(
-            "实际引擎版本 {} 不满足 manifest 要求的 {}",
-            receipt.actual_engine.version, manifest.engine_version_requirement
-        ));
-    }
     if problems.is_empty() {
         Ok(())
     } else {
@@ -257,68 +162,68 @@ mod tests {
 
     fn sample_manifest() -> ExecutionManifest {
         ExecutionManifest {
-            manifest_version: 1,
-            hir_hash: "aa".into(),
-            schema_lock_hashes: vec!["bb".into()],
+            manifest_version: ExecutionManifest::MANIFEST_VERSION,
+            hir_hash: "sha256:aa".into(),
+            schema_lock_hashes: vec!["sha256:bb".into()],
             dataset_identities: vec![DatasetIdentity {
                 identity: "table:orders.csv".into(),
-                lock_hash: "bb".into(),
-                content_hash: Some("cc".into()),
+                lock_hash: "sha256:bb".into(),
+                content_hash: Some("sha256:cc".into()),
                 data_file: Some("orders.csv".into()),
             }],
-            semantics_version: "pebble-semantics-0.1".into(),
-            compiler_version: "pebble 0.1.0".into(),
-            backend: BackendIdentity {
-                name: "duckdb-sql".into(),
-                version: String::new(),
-            },
-            artifact_hash: "dd".into(),
-            engine_config: CanonicalConfig {
-                threads: 1,
-                memory_limit_mb: 512,
-            },
+            semantics_version: "pebble-semantics-0.2".into(),
+            compiler_version: "pebble 0.2.0".into(),
+            artifact_hash: "sha256:aa".into(),
             terminal_options: CanonicalTerminalOptions::Collect,
-            engine_version_requirement: String::new(),
             estimated_max_output_rows: None,
             quota_rows: None,
+        }
+    }
+
+    fn sample_receipt(manifest: &ExecutionManifest) -> ExecutionReceipt {
+        ExecutionReceipt {
+            receipt_version: ExecutionReceipt::RECEIPT_VERSION,
+            manifest_hash: manifest.compute_hash().to_string(),
+            submitted_artifact_hash: manifest.artifact_hash.clone(),
+            actual_engine: BackendIdentity {
+                name: "native-rust".into(),
+                version: "pebble 0.2.0".into(),
+            },
+            status: ExecutionStatus::Ok,
+            output_summary: None,
         }
     }
 
     #[test]
     fn verify_binds_receipt_to_manifest() {
         let m = sample_manifest();
-        let r = ExecutionReceipt {
-            receipt_version: 1,
-            manifest_hash: m.compute_hash().to_string(),
-            submitted_artifact_hash: m.artifact_hash.clone(),
-            actual_engine: BackendIdentity {
-                name: "duckdb-sql".into(),
-                version: "1.4.1".into(),
-            },
-            input_validation: vec![],
-            status: ExecutionStatus::Ok,
-            output_summary: None,
-        };
+        let r = sample_receipt(&m);
         assert!(verify(&m, &r).is_ok());
 
-        // 篡改 artifact hash → verify 失败
+        // 篡改 manifest → manifest_hash 不再匹配
+        let mut tampered_manifest = m.clone();
+        tampered_manifest.hir_hash = "sha256:evil".into();
+        assert!(verify(&tampered_manifest, &r).is_err());
+
+        // 篡改工件哈希 → verify 失败
         let mut bad = r.clone();
-        bad.submitted_artifact_hash = "tampered".into();
+        bad.submitted_artifact_hash = "sha256:tampered".into();
         assert!(verify(&m, &bad).is_err());
     }
 
     #[test]
-    fn artifact_hash_is_deterministic() {
-        let a = BackendArtifact::DuckDbSql {
-            canonical_sql: "SELECT 1".into(),
-        };
-        let b = BackendArtifact::DuckDbSql {
-            canonical_sql: "SELECT 1".into(),
-        };
-        assert_eq!(a.artifact_hash(), b.artifact_hash());
-        let c = BackendArtifact::DuckDbSql {
-            canonical_sql: "SELECT 2".into(),
-        };
-        assert_ne!(a.artifact_hash(), c.artifact_hash());
+    fn receipt_binds_to_one_manifest_only() {
+        let m = sample_manifest();
+        let mut r = sample_receipt(&m);
+        let mut other = m.clone();
+        other.quota_rows = Some(10);
+        r.manifest_hash = other.compute_hash().to_string();
+        assert!(verify(&m, &r).is_err());
+    }
+
+    #[test]
+    fn artifact_hash_equals_canonical_hir_hash() {
+        let m = sample_manifest();
+        assert_eq!(m.artifact_hash, m.hir_hash);
     }
 }

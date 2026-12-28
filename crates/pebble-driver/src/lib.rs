@@ -1,21 +1,20 @@
 //! pebble-driver：build / run / verify / lock 四幕证据链编排。
 //!
-//! build：源码 → canonical HIR + hash → DuckDB SQL 工件 → manifest（含静态预算与配额）。
-//! run：TOCTOU 数据哈希核对 → RUN-001 f64 预检 → 提交工件 → ExecutionReceipt
-//!      （ch13 起：超时杀引擎、OOM 归类 RUN-004）。
+//! build：源码 → canonical HIR + hash → manifest（含静态预算与配额）；被审工件即 HIR。
+//! run：TOCTOU 数据哈希核对 → canonical HIR 核对 → 原生后端执行（native / native-jit / aot）
+//!      → ExecutionReceipt。
 //! verify：核对「已审 manifest == 本次执行提交的工件」。
 //! lock：生成 Schema lock（schema-as-code，含 max_rows 行数上界承诺）。
 
 pub mod budget;
 
 use pebble_hir::{
-    BackendArtifact, BackendIdentity, CanonicalConfig, CanonicalTerminalOptions, DatasetIdentity,
-    ExecutionManifest, ExecutionReceipt, ExecutionStatus, Hash, InputValidation, LockField,
-    LockSource, LockType, RunCode, SchemaLock,
+    BackendIdentity, CanonicalTerminalOptions, DatasetIdentity, ExecutionManifest,
+    ExecutionReceipt, ExecutionStatus, Hash, LockField, LockSource, LockType, RunCode, SchemaLock,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 pub const COMPILER_VERSION: &str = concat!("pebble ", env!("CARGO_PKG_VERSION"));
 
@@ -176,7 +175,7 @@ fn budget_unavailable_diag(
     diags
 }
 
-/// `pebble build <file> --locks <dir> [--out <dir>] [--pin-duckdb <ver>] [--quota-rows N]`
+/// `pebble build <file> --locks <dir> [--out <dir>] [--quota-rows N]`
 ///
 /// ch13（M3）：`--quota-rows` 触发静态预算检查——最坏情况输出超过配额即拒绝构建
 /// （SEM-018，诊断指向肇事算子）；预算与配额都写入 manifest，成为被审内容。
@@ -184,7 +183,6 @@ pub fn cmd_build(
     src: &Path,
     locks_dir: &Path,
     out_dir: &Path,
-    pin_duckdb: Option<String>,
     quota_rows: Option<u64>,
 ) -> Result<BuildSummary, CompileFailure> {
     let source = match std::fs::read_to_string(src) {
@@ -258,7 +256,7 @@ pub fn cmd_build(
         }
     }
 
-    // 4. codegen
+    // 4. 被审工件是 canonical HIR（native / native-jit / aot 共用同一份已审 HIR）
     let lock_of = |kind: &pebble_hir::SourceKind| -> Option<SchemaLock> {
         let identity = match kind {
             pebble_hir::SourceKind::Table { locator, .. } => format!("table:{}", locator),
@@ -266,17 +264,6 @@ pub fn cmd_build(
         };
         catalog.get(&identity).cloned()
     };
-    let artifact = match pebble_duckdb::compile_sql(&hir, &lock_of, 512) {
-        Ok(a) => a,
-        Err(e) => {
-            return Err(CompileFailure::env(
-                1,
-                format!("DuckDB codegen 失败: {}", e),
-            ));
-        }
-    };
-    let artifact_hash = artifact.artifact_hash();
-
     // 5. dataset 身份 + 内容哈希（TOCTOU 证据）
     let mut schema_lock_hashes = Vec::new();
     let mut dataset_identities = Vec::new();
@@ -309,14 +296,7 @@ pub fn cmd_build(
         }
     }
 
-    // 6. RUN-001 预检查询（build 时生成，run 时执行）
-    let validations = pebble_duckdb::f64_validation_queries(&hir, &lock_of)
-        .map_err(|e| CompileFailure::env(1, e))?
-        .into_iter()
-        .map(|(subject, sql)| serde_json::json!({"subject": subject, "sql": sql}))
-        .collect::<Vec<_>>();
-
-    // 7. manifest
+    // 6. manifest：被审工件是 canonical HIR，artifact_hash 即 hir_hash
     let terminal_options = match &hir.nodes[hir.root as usize] {
         pebble_hir::HirNode::Terminal { kind, .. } => match kind {
             pebble_hir::TerminalKind::Write { path } => {
@@ -327,37 +307,23 @@ pub fn cmd_build(
         },
         _ => unreachable!("root 是终端"),
     };
+    let hir_hash_text = format!("sha256:{}", hir_hash);
     let manifest = ExecutionManifest {
         manifest_version: ExecutionManifest::MANIFEST_VERSION,
-        hir_hash: format!("sha256:{}", hir_hash),
+        hir_hash: hir_hash_text.clone(),
         schema_lock_hashes,
         dataset_identities,
         semantics_version: hir.semantics_version.clone(),
         compiler_version: COMPILER_VERSION.to_string(),
-        backend: artifact.backend_identity(),
-        artifact_hash: format!("sha256:{}", artifact_hash),
-        engine_config: CanonicalConfig {
-            threads: 1,
-            memory_limit_mb: 512,
-        },
+        artifact_hash: hir_hash_text.clone(),
         terminal_options,
-        engine_version_requirement: pin_duckdb.unwrap_or_default(),
         // ch13（M3）：预算与配额进入 manifest——审批者在审阅时就能看到最坏情况
         estimated_max_output_rows: estimated,
         quota_rows,
     };
     let manifest_hash = manifest.compute_hash();
 
-    // 8. 写出工件（M0/M1 只有 DuckDB SQL；NativeMlir 是 ch14 占位，尚不能执行）
-    let canonical_sql = match &artifact {
-        BackendArtifact::DuckDbSql { canonical_sql } => canonical_sql.clone(),
-        BackendArtifact::NativeMlir { .. } => {
-            return Err(CompileFailure::env(
-                1,
-                "M4 原生后端尚不能执行（ch14 初探产物）",
-            ));
-        }
-    };
+    // 7. 写出工件
     std::fs::create_dir_all(out_dir)
         .map_err(|e| CompileFailure::env(1, format!("创建输出目录失败: {}", e)))?;
     let write = |name: &str, bytes: &[u8], note: &str| {
@@ -369,23 +335,17 @@ pub fn cmd_build(
         &pebble_semantics::canonical_bytes(&hir),
         "canonical HIR",
     )?;
-    write("plan.sql", canonical_sql.as_bytes(), "canonical SQL")?;
     write(
         "manifest.json",
         serde_json::to_vec_pretty(&manifest).unwrap().as_slice(),
         "manifest",
     )?;
-    write(
-        "validations.json",
-        serde_json::to_vec_pretty(&validations).unwrap().as_slice(),
-        "validations",
-    )?;
     write("plan.txt", hir.dump().as_bytes(), "HIR dump")?;
 
     Ok(BuildSummary {
         out_dir: out_dir.to_path_buf(),
-        hir_hash: format!("sha256:{}", hir_hash),
-        artifact_hash: format!("sha256:{}", artifact_hash),
+        hir_hash: hir_hash_text.clone(),
+        artifact_hash: hir_hash_text,
         manifest_hash: format!("sha256:{}", manifest_hash),
     })
 }
@@ -434,10 +394,13 @@ pub fn cmd_run_native_jit(build_dir: &Path) -> Result<RunOutcome, String> {
 fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
     let manifest: ExecutionManifest = load_json(&build_dir.join("manifest.json"))?;
     let manifest_hash = format!("sha256:{}", manifest.compute_hash());
+    let engine_name = if jit { "native-jit" } else { "native-rust" };
 
     // ch22：语义版本绑定——旧 manifest 按旧语义审批，新二进制按新语义执行
     // 会让「审批即承诺」失效（例：lower/upper 的映射定义变了）。宁可拒绝。
-    if let Some(outcome) = reject_semantics_mismatch(build_dir, &manifest, &manifest_hash) {
+    if let Some(outcome) =
+        reject_semantics_mismatch(build_dir, &manifest, &manifest_hash, engine_name)
+    {
         return Ok(outcome);
     }
 
@@ -456,6 +419,7 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
             &manifest,
             &manifest_hash,
             &hir_hash,
+            engine_name,
             RunCode::IoFailure,
             "canonical.hir 哈希与 manifest.hir_hash 不一致（工件被篡改或损坏）",
         );
@@ -471,6 +435,7 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
                     &manifest,
                     &manifest_hash,
                     &hir_hash,
+                    engine_name,
                     RunCode::SchemaValidation,
                     &format!("数据文件 {} TOCTOU 不一致", file),
                 );
@@ -481,6 +446,7 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
                 &manifest,
                 &manifest_hash,
                 &hir_hash,
+                engine_name,
                 RunCode::IoFailure,
                 &format!("数据集 {} 无数据定位", ds.identity),
             );
@@ -490,6 +456,7 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
                 &manifest,
                 &manifest_hash,
                 &hir_hash,
+                engine_name,
                 RunCode::SchemaValidation,
                 "数据文件在 build 时不存在，无法建立内容快照",
             );
@@ -552,9 +519,8 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
             match &manifest.terminal_options {
                 CanonicalTerminalOptions::Write { path } => {
                     // 受控终端效应：计算核心不落盘，宿主层负责写文件。
-                    // 渲染与 DuckDB `COPY TO (HEADER, DELIMITER ',')` 逐字节一致
-                    // （pebble_runtime::csv_out），原子写避免半截输出。
-                    let csv = pebble_runtime::render_csv_duckdb(&native);
+                    // 渲染走 pebble_runtime::csv_out 的统一 CSV 规则，原子写避免半截输出。
+                    let csv = pebble_runtime::render_csv(&native);
                     match write_atomic(Path::new(path), csv.as_bytes()) {
                         Ok(()) => (
                             ExecutionStatus::Ok,
@@ -576,7 +542,7 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
                 CanonicalTerminalOptions::Print => {
                     // ch29：print 是受控终端效应——真落 stdout（CSV 文本，含表头），
                     // 与 write 同一套渲染规则。摘要同时保留（回执里要有证据）。
-                    let csv = pebble_runtime::render_csv_duckdb(&native);
+                    let csv = pebble_runtime::render_csv(&native);
                     print!("{csv}");
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                     (
@@ -585,15 +551,12 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
                     )
                 }
                 _ => {
-                    // 渲染输出（与 DuckDB 路径类似：行数 + 前几行）。
-                    // ch25：行渲染走 CSV 规则——DuckDB 路径的摘要来自 `duckdb -csv`
-                    // 的 stdout（带引号转义：`"has,comma"`、`""`），native 此前用
-                    // render_value 裸拼，两端摘要对不上复杂值。null 渲染成裸空、
-                    // 空串渲染成 `""`（与 write 落盘同一套规则）。
+                    // 渲染输出：行数 + 前几行；行渲染与 write 落盘共用同一套 CSV 规则：
+                    // null 渲染成裸空、空串渲染成 `""`、必要时加引号。
                     let lines: Vec<String> = native
                         .rows
                         .iter()
-                        .map(|row| pebble_runtime::csv_out::render_row_duckdb(row, &native.columns))
+                        .map(|row| pebble_runtime::csv_out::render_row(row, &native.columns))
                         .collect();
                     let body = lines
                         .iter()
@@ -625,381 +588,21 @@ fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
         // native 路径的输入工件是 canonical HIR，不是 SQL
         submitted_artifact_hash: hir_hash,
         actual_engine: BackendIdentity {
-            name: if jit {
-                "native-jit".into()
-            } else {
-                "native-rust".into()
-            },
+            name: engine_name.into(),
             version: COMPILER_VERSION.to_string(),
         },
-        input_validation: Vec::new(),
         status: status.clone(),
         output_summary: output_summary.clone(),
     };
     let ok = matches!(status, ExecutionStatus::Ok);
     write_receipt(build_dir, receipt, ok, output_summary)
-}
-
-/// `pebble run <build_dir> [--duckdb <path>] [--timeout-secs N]`
-///
-/// ch13（M3）：timeout_secs 到期即终止引擎进程 → RUN-004（宁可取消，不可失控）。
-/// OOM（DuckDB 触发 memory_limit）同样归类 RUN-004。
-pub fn cmd_run(
-    build_dir: &Path,
-    duckdb: Option<&Path>,
-    timeout_secs: Option<u64>,
-) -> Result<RunOutcome, String> {
-    let manifest: ExecutionManifest = load_json(&build_dir.join("manifest.json"))?;
-    let plan_sql = std::fs::read_to_string(build_dir.join("plan.sql"))
-        .map_err(|e| format!("读取 plan.sql 失败: {}", e))?;
-    let validations: Vec<serde_json::Value> = load_json(&build_dir.join("validations.json"))?;
-
-    let manifest_hash = format!("sha256:{}", manifest.compute_hash());
-
-    // ch22：语义版本绑定（同 native 路径）——拒绝用不同语义的二进制执行已审 manifest
-    if let Some(outcome) = reject_semantics_mismatch(build_dir, &manifest, &manifest_hash) {
-        return Ok(outcome);
-    }
-
-    let artifact = BackendArtifact::DuckDbSql {
-        canonical_sql: plan_sql.clone(),
-    };
-
-    // 1. 工件完整性：plan.sql 的哈希必须等于已审 manifest 的工件哈希
-    let actual_artifact_hash = format!("sha256:{}", artifact.artifact_hash());
-    if actual_artifact_hash != manifest.artifact_hash {
-        let receipt = failed_receipt(
-            &manifest,
-            &manifest_hash,
-            &actual_artifact_hash,
-            RunCode::IoFailure,
-            "plan.sql 与 manifest 工件哈希不一致（工件被篡改或损坏）",
-        );
-        return write_receipt(build_dir, receipt, false, None);
-    }
-
-    // 2. TOCTOU：数据内容哈希核对（RUN-002）
-    for ds in &manifest.dataset_identities {
-        if let (Some(_expected), Some(file)) = (&ds.content_hash, &ds.data_file) {
-            let current = hash_file(Path::new(file));
-            if current != *ds.content_hash.as_ref().unwrap() {
-                let receipt = failed_receipt(
-                    &manifest,
-                    &manifest_hash,
-                    &actual_artifact_hash,
-                    RunCode::SchemaValidation,
-                    &format!(
-                        "数据文件 {} 内容与 build 时快照不一致（TOCTOU）：build={} run={}",
-                        file,
-                        ds.content_hash.as_ref().unwrap(),
-                        current
-                    ),
-                );
-                return write_receipt(build_dir, receipt, false, None);
-            }
-        } else if ds.data_file.is_none() {
-            let receipt = failed_receipt(
-                &manifest,
-                &manifest_hash,
-                &actual_artifact_hash,
-                RunCode::IoFailure,
-                &format!(
-                    "数据集 {} 无 CLI 数据定位（宿主注册内存表），无法在 CLI 执行",
-                    ds.identity
-                ),
-            );
-            return write_receipt(build_dir, receipt, false, None);
-        } else {
-            // build 时数据文件不存在 → 无法做内容核对，直接失败（RUN-002）
-            let receipt = failed_receipt(
-                &manifest,
-                &manifest_hash,
-                &actual_artifact_hash,
-                RunCode::SchemaValidation,
-                &format!(
-                    "数据文件 {} 在 build 时不存在，无法建立内容快照（SCH-005/RUN-002）",
-                    ds.data_file.clone().unwrap_or_default()
-                ),
-            );
-            return write_receipt(build_dir, receipt, false, None);
-        }
-    }
-
-    // 3. 定位 DuckDB CLI
-    let duckdb_path = match resolve_duckdb(duckdb) {
-        Some(p) => p,
-        None => {
-            let receipt = failed_receipt(
-                &manifest,
-                &manifest_hash,
-                &actual_artifact_hash,
-                RunCode::IoFailure,
-                "找不到 duckdb CLI（--duckdb 指定路径，或安装到 PATH / tools/duckdb.exe）",
-            );
-            return write_receipt(build_dir, receipt, false, None);
-        }
-    };
-
-    // 4. 引擎版本
-    let engine_version = run_duckdb_capture(&duckdb_path, "SELECT version;")
-        .map(|s| s.trim().trim_matches('"').to_string())
-        .unwrap_or_default();
-
-    // 5. RUN-001 f64 预检（表达式求值前）
-    let mut input_validation = Vec::new();
-    let mut validation_failed = false;
-    if !validations.is_empty() {
-        let mut script = String::from("SET threads TO 1;\n");
-        for v in &validations {
-            let subject = v["subject"].as_str().unwrap_or("?");
-            let sql = v["sql"].as_str().unwrap_or("SELECT 0");
-            script.push_str(&format!(
-                "SELECT '{}' AS subject, * FROM ({}) AS v;\n",
-                subject.replace('\'', "''"),
-                sql
-            ));
-        }
-        let out = run_duckdb_capture(&duckdb_path, &script).unwrap_or_default();
-        for line in out.lines().filter(|l| !l.trim().is_empty()) {
-            let mut parts = line.split(',');
-            let subject = parts.next().unwrap_or("?").to_string();
-            let result = parts.next().unwrap_or("").to_string();
-            let ok = result.contains("ok");
-            if !ok {
-                validation_failed = true;
-            }
-            input_validation.push(InputValidation {
-                subject,
-                ok,
-                detail: result,
-            });
-        }
-    }
-    if validation_failed {
-        let receipt = failed_receipt(
-            &manifest,
-            &manifest_hash,
-            &actual_artifact_hash,
-            RunCode::NonFiniteInput,
-            "f64 输入含 NaN 或 ±∞，违反 MVP 有限值输入约束（RUN-001）",
-        );
-        // 保留已完成的 input_validation
-        let mut r = receipt;
-        r.input_validation = input_validation;
-        return write_receipt(build_dir, r, false, None);
-    }
-
-    // 6. 提交工件执行（ch13：超时 → RUN-004；OOM → RUN-004）
-    let timeout = timeout_secs.map(std::time::Duration::from_secs);
-    let (status, output) = match run_duckdb_capture_status(&duckdb_path, &plan_sql, timeout) {
-        RunResult::Ok(stdout) => (ExecutionStatus::Ok, Some(stdout)),
-        RunResult::TimedOut => (
-            ExecutionStatus::Failed {
-                code: RunCode::ResourceExhausted,
-                message: format!(
-                    "执行超时（{} 秒），引擎进程已被终止——宁可取消，不可失控",
-                    timeout_secs.unwrap_or(0)
-                ),
-            },
-            None,
-        ),
-        RunResult::Err(stderr) => {
-            let code = classify_engine_failure(&stderr);
-            (
-                ExecutionStatus::Failed {
-                    code,
-                    message: stderr,
-                },
-                None,
-            )
-        }
-    };
-
-    // 7. 输出摘要
-    let output_summary = match (&status, &manifest.terminal_options) {
-        (ExecutionStatus::Ok, CanonicalTerminalOptions::Write { path }) => {
-            let written = Path::new(path).exists();
-            Some(format!(
-                "write → {} {}",
-                path,
-                if written {
-                    "(已写出)"
-                } else {
-                    "(未发现输出文件！)"
-                }
-            ))
-        }
-        (ExecutionStatus::Ok, _) => output.as_ref().map(|csv| {
-            let lines: Vec<&str> = csv.lines().filter(|l| !l.trim().is_empty()).collect();
-            let body = lines
-                .iter()
-                .take(11)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n");
-            if lines.len() > 11 {
-                format!("{} 行结果（前 11 行）：\n{}", lines.len(), body)
-            } else {
-                format!("{} 行结果：\n{}", lines.len(), body)
-            }
-        }),
-        _ => None,
-    };
-
-    let receipt = ExecutionReceipt {
-        receipt_version: ExecutionReceipt::RECEIPT_VERSION,
-        manifest_hash: manifest_hash.clone(),
-        submitted_artifact_hash: actual_artifact_hash,
-        actual_engine: BackendIdentity {
-            name: "duckdb".into(),
-            version: engine_version,
-        },
-        input_validation,
-        status: status.clone(),
-        output_summary: output_summary.clone(),
-    };
-    let ok = matches!(status, ExecutionStatus::Ok);
-    write_receipt(build_dir, receipt, ok, output_summary)
-}
-
-enum RunResult {
-    Ok(String),
-    Err(String),
-    /// ch13：超时被杀。与 Err 分开——receipt 归类 RUN-004 而非 RUN-003。
-    TimedOut,
-}
-
-fn run_duckdb_capture(duckdb: &Path, script: &str) -> Option<String> {
-    match run_duckdb_capture_status(duckdb, script, None) {
-        RunResult::Ok(s) => Some(s),
-        _ => None,
-    }
-}
-
-/// ch13：引擎失败归类。DuckDB 触发 memory_limit 的报错含 "Out of Memory"/
-/// "memory limit"，归 RUN-004（资源）；其余（语法外的引擎错误、文件问题）归 RUN-003。
-/// 公开导出供集成测试直接断言分类规则。
-pub fn classify_engine_failure(stderr: &str) -> RunCode {
-    let lower = stderr.to_ascii_lowercase();
-    if lower.contains("out of memory") || lower.contains("memory limit") || lower.contains("oom") {
-        RunCode::ResourceExhausted
-    } else {
-        RunCode::IoFailure
-    }
-}
-
-fn run_duckdb_capture_status(
-    duckdb: &Path,
-    script: &str,
-    timeout: Option<std::time::Duration>,
-) -> RunResult {
-    use std::io::Write as _;
-    let mut child = match Command::new(duckdb)
-        .arg("-batch")
-        .arg("-csv")
-        .arg("-noheader")
-        // null → 裸空：CLI 的 csv 模式默认打 `NULL` 字面量，而 CSV 约定
-        // （ch24，与 COPY TO 逐字节对拍定下）是裸空、空串 `""`。native/aot/
-        // write 三条路径都按约定渲染——duckdb 路径曾是唯一的异类（2026-12-18
-        // 全量 AOT 巡检抓到，此前测试数据无 null 一直没暴露）。flag 只改
-        // 输出渲染，不碰提交的 SQL 脚本（回执哈希不受影响）。
-        .arg("-nullvalue")
-        .arg("")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => return RunResult::Err(format!("启动 duckdb 失败: {}", e)),
-    };
-    // 写完脚本立即关闭 stdin：EOF 是「脚本完了」的信号；一直握着它引擎会等输入
-    {
-        let Some(mut stdin) = child.stdin.take() else {
-            return RunResult::Err("duckdb stdin 不可用".into());
-        };
-        if stdin.write_all(script.as_bytes()).is_err() {
-            return RunResult::Err("写入 duckdb stdin 失败".into());
-        }
-    }
-    // ch13：带超时的等待。std 没有带超时的 wait——轮询 try_wait，
-    // 到期 kill：宁可取消，不可失控（超时杀掉的进程没有有意义的 stdout/stderr）。
-    let deadline = timeout.map(|t| std::time::Instant::now() + t);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break Some(st),
-            Ok(None) => {
-                if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-                    let _ = child.kill();
-                    break None;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            Err(e) => return RunResult::Err(format!("等待 duckdb 失败: {}", e)),
-        }
-    };
-    let Some(status) = status else {
-        return RunResult::TimedOut;
-    };
-    // 进程已退出：排空管道再取状态（先 stdout 后 stderr，避免反序竞态丢字节）
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    if let Some(mut pipe) = child.stdout.take() {
-        use std::io::Read as _;
-        let _ = pipe.read_to_end(&mut stdout);
-    }
-    if let Some(mut pipe) = child.stderr.take() {
-        use std::io::Read as _;
-        let _ = pipe.read_to_end(&mut stderr);
-    }
-    if status.success() {
-        RunResult::Ok(String::from_utf8_lossy(&stdout).to_string())
-    } else {
-        let err_text = String::from_utf8_lossy(&stderr).trim().to_string();
-        RunResult::Err(if err_text.is_empty() {
-            format!("duckdb 退出码 {}", status.code().unwrap_or(-1))
-        } else {
-            err_text
-        })
-    }
-}
-
-fn resolve_duckdb(explicit: Option<&Path>) -> Option<PathBuf> {
-    if let Some(p) = explicit {
-        if p.exists() {
-            return Some(p.to_path_buf());
-        }
-        return None;
-    }
-    // PATH
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let exe = dir.join(if cfg!(windows) {
-                "duckdb.exe"
-            } else {
-                "duckdb"
-            });
-            if exe.exists() {
-                return Some(exe);
-            }
-        }
-    }
-    // tools/
-    let local = PathBuf::from("tools").join(if cfg!(windows) {
-        "duckdb.exe"
-    } else {
-        "duckdb"
-    });
-    if local.exists() {
-        return Some(local);
-    }
-    None
 }
 
 fn failed_receipt(
-    manifest: &ExecutionManifest,
+    _manifest: &ExecutionManifest,
     manifest_hash: &str,
     artifact_hash: &str,
+    engine_name: &str,
     code: RunCode,
     message: &str,
 ) -> ExecutionReceipt {
@@ -1007,8 +610,10 @@ fn failed_receipt(
         receipt_version: ExecutionReceipt::RECEIPT_VERSION,
         manifest_hash: manifest_hash.to_string(),
         submitted_artifact_hash: artifact_hash.to_string(),
-        actual_engine: manifest.backend.clone(),
-        input_validation: Vec::new(),
+        actual_engine: BackendIdentity {
+            name: engine_name.into(),
+            version: COMPILER_VERSION.to_string(),
+        },
         status: ExecutionStatus::Failed {
             code,
             message: message.to_string(),
@@ -1047,12 +652,11 @@ fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
 ///
 /// 为什么必须拒绝：语义变更（如 lower/upper 的映射定义）会让「按旧语义审批的
 /// manifest」在新二进制下跑出不同结果——证据链的「审批即承诺」当场失效。
-/// 引擎版本绑定（engine_version_requirement）管不到这一层：native 路径的引擎
-/// 版本是编译器版本，而语义表是 Pebble 自己的。
 fn reject_semantics_mismatch(
     build_dir: &Path,
     manifest: &ExecutionManifest,
     manifest_hash: &str,
+    engine_name: &str,
 ) -> Option<RunOutcome> {
     if manifest.semantics_version == pebble_hir::SEMANTICS_VERSION {
         return None;
@@ -1066,6 +670,7 @@ fn reject_semantics_mismatch(
         manifest,
         manifest_hash,
         &manifest.artifact_hash,
+        engine_name,
         RunCode::SemanticsMismatch,
         &message,
     );
@@ -1196,12 +801,11 @@ pub fn cmd_compile(
     src: &Path,
     locks: &Path,
     out_dir: &Path,
-    pin_duckdb: Option<String>,
     quota_rows: Option<u64>,
 ) -> Result<CompileSummary, String> {
     #[cfg(not(feature = "mlir-jit"))]
     {
-        let _ = (src, locks, out_dir, pin_duckdb, quota_rows);
+        let _ = (src, locks, out_dir, quota_rows);
         Err(
             "此 pebble 二进制未启用 mlir-jit feature——AOT 编译需要 MLIR C 库：\
              cargo build -p pebble-driver --features mlir-jit"
@@ -1210,7 +814,7 @@ pub fn cmd_compile(
     }
     #[cfg(feature = "mlir-jit")]
     {
-        let summary = cmd_build(src, locks, out_dir, pin_duckdb, quota_rows)
+        let summary = cmd_build(src, locks, out_dir, quota_rows)
             .map_err(|f| format!("build 失败：{}", f.report))?;
 
         // 1. 读 canonical.hir → PhysicalPlan
@@ -1367,8 +971,21 @@ pub fn cmd_run_aot(build_dir: &Path) -> Result<RunOutcome, String> {
     let manifest_hash = format!("sha256:{}", manifest.compute_hash());
     let record: CompileRecord = load_json(&build_dir.join("compile.json"))?;
 
-    if let Some(outcome) = reject_semantics_mismatch(build_dir, &manifest, &manifest_hash) {
+    if let Some(outcome) = reject_semantics_mismatch(build_dir, &manifest, &manifest_hash, "aot") {
         return Ok(outcome);
+    }
+
+    // 被审计划 = manifest.hir_hash；compile.json 必须指向同一份计划
+    if record.hir_hash != manifest.hir_hash {
+        let receipt = failed_receipt(
+            &manifest,
+            &manifest_hash,
+            &manifest.artifact_hash,
+            "aot",
+            RunCode::IoFailure,
+            "compile.json 的 hir_hash 与 manifest.hir_hash 不一致（编译产物不属于已审计划）",
+        );
+        return write_receipt(build_dir, receipt, false, None);
     }
 
     // TOCTOU：exe 内容哈希必须等于 compile.json 记录的（防 exe 被换）
@@ -1379,6 +996,7 @@ pub fn cmd_run_aot(build_dir: &Path) -> Result<RunOutcome, String> {
             &manifest,
             &manifest_hash,
             &actual,
+            "aot",
             RunCode::IoFailure,
             "exe 与 compile.json 记录的哈希不一致（exe 被篡改或重新编译过）",
         );
@@ -1403,6 +1021,7 @@ pub fn cmd_run_aot(build_dir: &Path) -> Result<RunOutcome, String> {
             &manifest,
             &manifest_hash,
             &record.exe_hash,
+            "aot",
             RunCode::IoFailure,
             &format!("exe 执行失败: {stderr}"),
         );
@@ -1415,6 +1034,7 @@ pub fn cmd_run_aot(build_dir: &Path) -> Result<RunOutcome, String> {
             &manifest,
             &manifest_hash,
             &record.exe_hash,
+            "aot",
             RunCode::IoFailure,
             &format!(
                 "exe 自报的计划哈希与 compile.json 不一致（stderr: {stderr}）——exe 嵌入的不是已审计划"
@@ -1432,9 +1052,9 @@ pub fn cmd_run_aot(build_dir: &Path) -> Result<RunOutcome, String> {
     let receipt = ExecutionReceipt {
         receipt_version: ExecutionReceipt::RECEIPT_VERSION,
         manifest_hash,
-        submitted_artifact_hash: record.exe_hash.clone(),
+        // 被审工件是 canonical HIR；exe 内容哈希由 compile.json 记录并在执行前核对。
+        submitted_artifact_hash: manifest.artifact_hash.clone(),
         actual_engine: record.backend.clone(),
-        input_validation: Vec::new(),
         status: ExecutionStatus::Ok,
         output_summary: Some(summary.clone()),
     };

@@ -1,5 +1,7 @@
 # 第 25 章 CSV 输入解析硬化：语义定稿、状态机重写与工件版本 v4
 
+> **2026-12-28 历史说明**：DuckDB 后端已从主干移除（保存在特性分支 `feature/duckdb-backend`）。本章中涉及 DuckDB SQL / CLI / parquet 对比的内容仅作历史与语义参考；当前可运行主线为 `native`（默认）/ `native-jit`（MLIR）/ `aot`（LLVM），被审工件为 canonical HIR。
+
 > 对应文件：`crates/pebble-runtime/src/exec.rs`（`parse_csv` 状态机）、
 > `crates/pebble-duckdb/src/lib.rs`（`read_csv` 方言显式化）、`crates/pebble-mlir/src/jit_expr.rs`
 > （`is_null(str)` + 标记泄漏防御）、`crates/pebble-driver/tests/csv_input_diff.rs`。

@@ -1,5 +1,7 @@
 # 第 10 章 codegen 融合：不是每个算子都要一层子查询
 
+> **2026-12-28 历史说明**：DuckDB 后端已从主干移除（保存在特性分支 `feature/duckdb-backend`）。本章中涉及 DuckDB SQL / CLI / parquet 对比的内容仅作历史与语义参考；当前可运行主线为 `native`（默认）/ `native-jit`（MLIR）/ `aot`（LLVM），被审工件为 canonical HIR。
+
 > 对应文件：`crates/pebble-duckdb/src/lib.rs`（`Block` 及其构建过程）、`crates/pebble-hir/src/manifest.rs`（工件版本）。
 > 演示文件：`tests/fixtures/codegen/fusion_demo.pebble`。
 > 测试：`pebble-duckdb` 单测、`pebble-duckdb/tests/long_pipeline.rs`、`pebble-driver/tests/evidence_chain.rs`。

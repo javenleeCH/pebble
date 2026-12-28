@@ -12,7 +12,7 @@ target/
 # 属性测试的失败种子（出现时才生成；本地排查用，不入库）
 **/proptest-regressions/
 
-# 本地工具（duckdb CLI 等按需下载，不入库）
+# 本地工具（MLIR 依赖等按需下载，不入库）
 tools/
 
 # build 输出（含生成工件与 receipt）

@@ -418,7 +418,10 @@ fn all_examples_parse_clean() {
         assert!(diags.diags.is_empty(), "{} 不应有任何诊断", path.display());
         checked += 1;
     }
-    assert_eq!(checked, 7, "examples/ 下应有 7 个 .pebble 样例");
+    assert_eq!(
+        checked, 2,
+        "examples/ 下应有 2 个 .pebble 样例（00 CSV 演示、06 MemoryTable 语法）"
+    );
 }
 
 // ---------- 期望位置不靠手数：由源码里的子串直接算出来 ----------

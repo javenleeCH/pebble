@@ -270,7 +270,7 @@ fn main() {{
         .unwrap_or_else(|e| {{ eprintln!("AOT 引擎构建失败: {{e}}"); std::process::exit(2); }});
     let result = rt::run_plan(&engine, &plan, &csv)
         .unwrap_or_else(|e| {{ eprintln!("执行失败: {{e}}"); std::process::exit(3); }});
-    print!("{{}}", rt::render_csv(&result));
+    print!("{{}}", pebble_runtime::render_csv(&result));
 }}
 "#
     )

@@ -1,5 +1,7 @@
 # 第 16 章 Native 后端落地（M4）：`--backend native` 与实时差分
 
+> **2026-12-28 历史说明**：DuckDB 后端已从主干移除（保存在特性分支 `feature/duckdb-backend`）。本章中涉及 DuckDB SQL / CLI / parquet 对比的内容仅作历史与语义参考；当前可运行主线为 `native`（默认）/ `native-jit`（MLIR）/ `aot`（LLVM），被审工件为 canonical HIR。
+
 > 对应文件：`crates/pebble-driver/src/lib.rs`（cmd_run_native）、`crates/pebble-driver/tests/realtime_diff.rs`。
 > 前置阅读：ch14（Physical Plan）、ch15（表达式求值器与差分）。
 

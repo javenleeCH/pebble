@@ -1,5 +1,7 @@
 # 第 11 章 having 与受限 cast：给语言加一个特性的完整路径
 
+> **2026-12-28 历史说明**：DuckDB 后端已从主干移除（保存在特性分支 `feature/duckdb-backend`）。本章中涉及 DuckDB SQL / CLI / parquet 对比的内容仅作历史与语义参考；当前可运行主线为 `native`（默认）/ `native-jit`（MLIR）/ `aot`（LLVM），被审工件为 canonical HIR。
+
 > 对应文件：`crates/pebble-parser/src/{ast,parser}.rs`、`crates/pebble-hir/src/{lib,canonical}.rs`、`crates/pebble-semantics/src/lib.rs`、`crates/pebble-duckdb/src/lib.rs`。
 > 规范：04 §4.12、05 §5.2–5.4、06 §6.4、07 §7.8、08。
 > 测试：`pebble-semantics` 单测、`pebble-driver/tests/differential.rs`（在真实 DuckDB 上与参考实现对拍）。

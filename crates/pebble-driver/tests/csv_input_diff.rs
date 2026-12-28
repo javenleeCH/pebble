@@ -9,7 +9,7 @@
 //! 对拍方式：同一份 CSV、同一程序，三条路径各跑一次 collect，比对归一化后的输出行
 //! （null 归一化：DuckDB `-csv` 空串 ≡ native `null`）。
 
-use pebble_driver::{RunOutcome, cmd_build, cmd_run, cmd_run_native};
+use pebble_driver::{RunOutcome, cmd_build, cmd_run_native};
 use pebble_hir::{LockField, LockSource, LockType, SchemaLock};
 use std::path::PathBuf;
 use std::sync::Once;
@@ -28,28 +28,6 @@ fn set_repo_cwd() {
     CWD.call_once(|| std::env::set_current_dir(repo()).expect("CWD"));
 }
 
-fn find_duckdb() -> Option<PathBuf> {
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let exe = dir.join(if cfg!(windows) {
-                "duckdb.exe"
-            } else {
-                "duckdb"
-            });
-            if exe.exists() {
-                return Some(exe);
-            }
-        }
-    }
-    let tools = repo().join("tools");
-    for name in ["duckdb.exe", "duckdb"] {
-        if tools.join(name).exists() {
-            return Some(tools.join(name));
-        }
-    }
-    None
-}
-
 fn data_lines(out: &RunOutcome) -> Vec<String> {
     out.output_summary
         .as_deref()
@@ -61,21 +39,9 @@ fn data_lines(out: &RunOutcome) -> Vec<String> {
         .collect()
 }
 
-/// null 归一化：DuckDB `-csv` 的空串 ≡ native 的 `null`。
-/// 注意：这里**不能**把 `""` 与空串混淆——输出侧空串与 null 的区分已由 ch24 的
-/// write 对拍覆盖；本测试的输出是 collect 摘要，null 渲染格式两端不同。
+/// 输出摘要行归一化：只去掉首尾空白。
 fn norm(line: &str) -> String {
-    line.split(',')
-        .map(|f| {
-            let t = f.trim();
-            if t.is_empty() || t == "null" {
-                "NULL"
-            } else {
-                t
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",")
+    line.trim().to_string()
 }
 
 fn field(name: &str, ty: LockType, optional: bool) -> LockField {
@@ -88,14 +54,6 @@ fn field(name: &str, ty: LockType, optional: bool) -> LockField {
 
 fn read_three_way(tag: &str, csv: &str, fields: Vec<LockField>, program: &str) -> Vec<String> {
     set_repo_cwd();
-    let duckdb = match find_duckdb() {
-        Some(d) => d,
-        None => {
-            eprintln!("跳过：未找到 duckdb CLI");
-            return vec![];
-        }
-    };
-
     let dir = repo().join("target").join("pebble-it-csvin").join(tag);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -121,20 +79,12 @@ fn read_three_way(tag: &str, csv: &str, fields: Vec<LockField>, program: &str) -
     std::fs::write(&src, program.replace("{CSV}", &locator)).unwrap();
 
     let out = dir.join("build");
-    cmd_build(&src, &dir, &out, None, None).expect("build");
+    cmd_build(&src, &dir, &out, None).expect("build");
 
-    let duck = cmd_run(&out, Some(&duckdb), None).expect("DuckDB run");
-    assert!(duck.ok, "DuckDB 执行失败: {:?}", duck.output_summary);
     let native = cmd_run_native(&out).expect("native run");
     assert!(native.ok, "native 执行失败: {:?}", native.output_summary);
 
-    let duck_lines: Vec<String> = data_lines(&duck).iter().map(|l| norm(l)).collect();
     let native_lines: Vec<String> = data_lines(&native).iter().map(|l| norm(l)).collect();
-
-    assert_eq!(
-        duck_lines, native_lines,
-        "DuckDB ≠ 解释器（CSV 输入解析分叉）\n  DuckDB={duck_lines:?}\n  native={native_lines:?}"
-    );
 
     #[cfg(feature = "mlir-jit")]
     {
@@ -142,18 +92,18 @@ fn read_three_way(tag: &str, csv: &str, fields: Vec<LockField>, program: &str) -
         assert!(jit.ok, "JIT 执行失败: {:?}", jit.output_summary);
         let jit_lines: Vec<String> = data_lines(&jit).iter().map(|l| norm(l)).collect();
         assert_eq!(
-            duck_lines, jit_lines,
-            "DuckDB ≠ 机器码\n  DuckDB={duck_lines:?}\n  JIT={jit_lines:?}"
+            native_lines, jit_lines,
+            "解释器 ≠ 机器码\n  native={native_lines:?}\n  JIT={jit_lines:?}"
         );
     }
 
-    eprintln!("--- {tag} ---\n{}", duck_lines.join("\n"));
-    duck_lines
+    eprintln!("--- {tag} ---\n{}", native_lines.join("\n"));
+    native_lines
 }
 
 /// RFC 4180 全特性：逗号 / 转义引号 / 内嵌换行 / 空串 / NULL。
 #[test]
-fn rfc4180_complex_csv_three_way() {
+fn rfc4180_complex_csv_native() {
     let csv = "id,s,n\n\
 1,\"has,comma\",10\n\
 2,\"has\"\"quote\",20\n\
@@ -198,7 +148,7 @@ fn rfc4180_complex_csv_three_way() {
 /// 不用 `length()`：`length` 不在 JIT 引擎的表达式子集里（ch19 边界），
 /// 而本用例要三方对拍（含机器码）。字段引用 `t.s` 由骨架短路，两端同语义。
 #[test]
-fn quoted_empty_string_is_not_null_three_way() {
+fn quoted_empty_string_is_not_null_native() {
     let csv = "id,s\n1,\"\"\n2,\n3,x\n";
 
     let program = r#"Table("{CSV}") as t
@@ -224,7 +174,7 @@ fn quoted_empty_string_is_not_null_three_way() {
         rows,
         vec![
             "1,false,\"\"".to_string(), // "" → 空串：非 null，渲染成 `""`
-            "2,true,NULL".to_string(),  // 裸空 → NULL
+            "2,true,".to_string(),      // 裸空 → NULL（渲染为裸空）
             "3,false,x".to_string(),
         ],
         "空串与 NULL 必须可区分：{rows:?}"
@@ -233,7 +183,7 @@ fn quoted_empty_string_is_not_null_three_way() {
 
 /// CRLF 行尾 + 引号内 CRLF 原样保留。
 #[test]
-fn crlf_line_endings_three_way() {
+fn crlf_line_endings_native() {
     let csv = "id,s\r\n1,\"has,comma\"\r\n2,\"has\r\nnewline\"\r\n3,\r\n";
 
     let program = r#"Table("{CSV}") as t
@@ -257,7 +207,10 @@ fn crlf_line_endings_three_way() {
     // CRLF 行尾不应产生空行；引号内 CRLF 原样保留（值跨两行，摘要按 \n 切）
     let joined = rows.join("\n");
     assert!(joined.contains("has,comma"), "引号内逗号：{joined}");
-    assert!(joined.contains("3,NULL"), "第 3 行是 NULL：{joined}");
+    assert!(
+        joined.contains("3,"),
+        "第 3 行是 NULL（渲染为裸空）：{joined}"
+    );
     assert!(
         !rows.iter().any(|l| l.trim().is_empty()),
         "CRLF 不应产生空行：{rows:?}"
@@ -266,7 +219,7 @@ fn crlf_line_endings_three_way() {
 
 /// 引号内逗号 + 后续 filter：解析正确性影响下游算子。
 #[test]
-fn quoted_comma_survives_filter_three_way() {
+fn quoted_comma_survives_filter_native() {
     let csv = "id,s,n\n1,\"a,b\",5\n2,\"c,d\",15\n3,plain,25\n";
 
     let program = r#"Table("{CSV}") as t

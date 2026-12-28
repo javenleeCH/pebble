@@ -1,7 +1,7 @@
 //! pebble-hir：typed Logical HIR、Schema lock、BackendArtifact、Manifest/Receipt、
 //! canonical 序列化与内容寻址哈希。
 //!
-//! HIR 是所有后端（DuckDB SQL / native 运行时 / MLIR）的唯一输入边界。
+//! HIR 是所有后端（native 运行时 / MLIR JIT / LLVM AOT）的唯一输入边界。
 //! Span 仅用于诊断；canonical 序列化剔除 Span、注释与别名拼写。
 
 pub mod canonical;
@@ -14,8 +14,8 @@ pub mod physical;
 pub use locator::normalize_locator;
 pub use lock::{LockField, LockSource, LockType, SchemaLock};
 pub use manifest::{
-    BackendArtifact, BackendIdentity, CanonicalConfig, CanonicalTerminalOptions, DatasetIdentity,
-    ExecutionManifest, ExecutionReceipt, ExecutionStatus, InputValidation, RunCode,
+    BackendIdentity, CanonicalTerminalOptions, DatasetIdentity, ExecutionManifest,
+    ExecutionReceipt, ExecutionStatus, RunCode,
 };
 pub use physical::{PhysicalConfig, PhysicalOperator, PhysicalPlan, ScanFormat, lower_to_physical};
 

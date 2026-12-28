@@ -1,4 +1,4 @@
-//! CSV 输出渲染（ch24）：与 DuckDB `COPY … TO … (HEADER, DELIMITER ',')`
+//! CSV 输出渲染（ch24）：规范 CSV 输出规则（原与 DuckDB 逐字节对拍定稿）
 //! **逐字节一致**——这是 write 终端三方对拍的前提。
 //!
 //! 规则全部来自实测（`tools/duckdb.exe` v1.4.1），不是猜的：
@@ -22,7 +22,7 @@ use crate::eval::{Row, Value};
 use crate::exec::NativeResult;
 
 /// 渲染为 DuckDB `COPY TO` 兼容的 CSV 文本（含表头，末尾带换行）。
-pub fn render_csv_duckdb(result: &NativeResult) -> String {
+pub fn render_csv(result: &NativeResult) -> String {
     let mut out = String::new();
     // 表头：列名按同样的规则转义
     let header: Vec<String> = result
@@ -69,8 +69,8 @@ fn quote_cell(s: &str) -> String {
     }
 }
 
-/// 单行渲染（测试与诊断用）：与 [`render_csv_duckdb`] 的行规则相同，不含表头。
-pub fn render_row_duckdb(row: &Row, columns: &[(u32, String)]) -> String {
+/// 单行渲染（测试与诊断用）：与 [`render_csv`] 的行规则相同，不含表头。
+pub fn render_row(row: &Row, columns: &[(u32, String)]) -> String {
     columns
         .iter()
         .map(|(fid, _)| render_cell(row.get(fid)))
@@ -131,7 +131,7 @@ mod tests {
             rows: vec![r1, r2],
             columns: vec![(0, "id".into()), (1, "s".into())],
         };
-        let csv = render_csv_duckdb(&result);
+        let csv = render_csv(&result);
         assert_eq!(csv, "id,s\n1,\"a,b\"\n,\"\"\n");
         assert!(csv.ends_with('\n'), "末尾必须带换行");
     }
@@ -143,6 +143,6 @@ mod tests {
             rows: vec![],
             columns: vec![(0, "has,comma".into()), (1, "plain".into())],
         };
-        assert_eq!(render_csv_duckdb(&result), "\"has,comma\",plain\n");
+        assert_eq!(render_csv(&result), "\"has,comma\",plain\n");
     }
 }

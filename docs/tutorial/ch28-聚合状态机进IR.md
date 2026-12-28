@@ -1,5 +1,7 @@
 # 第 28 章 聚合状态机进 IR：开放寻址哈希表在机器码里
 
+> **2026-12-28 历史说明**：DuckDB 后端已从主干移除（保存在特性分支 `feature/duckdb-backend`）。本章中涉及 DuckDB SQL / CLI / parquet 对比的内容仅作历史与语义参考；当前可运行主线为 `native`（默认）/ `native-jit`（MLIR）/ `aot`（LLVM），被审工件为 canonical HIR。
+
 > 对应文件：`crates/pebble-mlir/src/agg.rs`、`crates/pebble-mlir/src/jit_engine.rs`（`try_execute_agg`）、
 > `crates/pebble-mlir/tests/agg_batch.rs`、`crates/pebble-driver/tests/agg_pipeline.rs`。
 > 前置阅读：ch19（表达式 JIT）、ch26（表达式全集）、ch27（行级批函数）。

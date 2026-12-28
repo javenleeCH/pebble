@@ -1,5 +1,7 @@
 # 第 29 章 sort/take 接入批函数与 print 落 stdout
 
+> **2026-12-28 历史说明**：DuckDB 后端已从主干移除（保存在特性分支 `feature/duckdb-backend`）。本章中涉及 DuckDB SQL / CLI / parquet 对比的内容仅作历史与语义参考；当前可运行主线为 `native`（默认）/ `native-jit`（MLIR）/ `aot`（LLVM），被审工件为 canonical HIR。
+
 > 对应文件：`crates/pebble-mlir/src/batch.rs`（`sort_keys`）、`crates/pebble-runtime/src/batch.rs`
 > （`unpack_rows` 的 `row_width`）、`crates/pebble-mlir/src/jit_engine.rs`（宿主排序 + take）、
 > `crates/pebble-driver/src/lib.rs`（print 落 stdout）、`crates/pebble-driver/tests/batch_pipeline.rs`。

@@ -140,16 +140,10 @@ fn tutorial_referenced_assets_exist() {
         "crates/pebble-hir/src/canonical.rs",
         "crates/pebble-hir/src/lock.rs",
         "crates/pebble-hir/src/manifest.rs",
-        "crates/pebble-duckdb/src/lib.rs",
         "crates/pebble-driver/src/lib.rs",
         "crates/pebble-driver/src/main.rs",
         "crates/pebble-driver/tests/evidence_chain.rs",
         "examples/00_m0_revenue.pebble",
-        "examples/01_filter_extend_sort.pebble",
-        "examples/02_join_group_agg.pebble",
-        "examples/03_conditional_projection.pebble",
-        "examples/04_select_distinct.pebble",
-        "examples/05_aggregate_stats.pebble",
         "examples/06_memory_table.pebble",
         "tests/locks/orders_csv.lock.json",
         "tests/data/orders.csv",
@@ -288,32 +282,7 @@ const REPORT_CHAPTERS: &[(&str, &str)] = &[
 ];
 
 /// 「代码引用逐字一致」的章节：这些章节里的每个 rust 代码块都必须出现在源码里。
-const QUOTE_CHAPTERS: &[&str] = &[
-    "ch08-解析器错误恢复.md",
-    "ch09-语义层错误恢复.md",
-    "ch10-codegen融合.md",
-    "ch11-having与cast.md",
-];
-
-/// 「生成的 SQL 逐字一致」的条目：（章节文件名, 教程里代码块之前的标记文本, 演示的 Pebble 源文件）。
-/// 一章可以登记多段：每段用自己的标记文本定位。
-const SQL_CHAPTERS: &[(&str, &str, &str)] = &[
-    (
-        "ch10-codegen融合.md",
-        "最后一条命令生成的 plan.sql（只调整了换行和缩进）：",
-        "tests/fixtures/codegen/fusion_demo.pebble",
-    ),
-    (
-        "ch11-having与cast.md",
-        "having 程序生成的 plan.sql（只调整了换行和缩进）：",
-        "tests/fixtures/codegen/having_demo.pebble",
-    ),
-    (
-        "ch11-having与cast.md",
-        "cast 程序生成的 plan.sql（只调整了换行和缩进）：",
-        "tests/fixtures/codegen/cast_demo.pebble",
-    ),
-];
+const QUOTE_CHAPTERS: &[&str] = &["ch08-解析器错误恢复.md", "ch09-语义层错误恢复.md"];
 
 /// 教程贴的输出必须与实现逐字一致。
 ///
@@ -334,7 +303,6 @@ fn assert_tutorial_output_matches(chapter: &str, fixture: &str) {
         &repo.join("tests/fixtures/diagnostics").join(fixture),
         &repo.join("tests").join("locks"),
         &out,
-        None,
         None,
     ) {
         Ok(_) => panic!("{fixture} 是故意写错的，不应编译成功"),
@@ -428,39 +396,6 @@ fn assert_rust_quotes_are_verbatim(chapter: &str, min_blocks: usize) {
     }
 }
 
-/// 教程贴的**生成的 SQL** 必须与实现逐字一致（只允许换行与缩进不同）。
-///
-/// 读者是照着这段 SQL 学 codegen 的。它一旦与实现不一致，教程讲的就不是编译器真正生成的东西。
-/// 为了可读性，教程里会手工折行、缩进；所以比较之前把两边的空白全部去掉。
-fn assert_tutorial_sql_matches(chapter: &str, marker: &str, demo: &str) {
-    fn squash(s: &str) -> String {
-        s.chars().filter(|c| !c.is_whitespace()).collect()
-    }
-    let repo = repo();
-    let text = read(repo.join("docs").join("tutorial").join(chapter));
-    let shown = fenced_block_after(&text, marker, "sql");
-
-    let out = std::env::temp_dir()
-        .join("pebble-it")
-        .join("docs-gate-sql")
-        .join(PathBuf::from(demo).file_stem().unwrap());
-    let _ = std::fs::remove_dir_all(&out);
-    cmd_build(
-        &repo.join(demo),
-        &repo.join("tests").join("locks"),
-        &out,
-        None,
-        None,
-    )
-    .unwrap_or_else(|e| panic!("{demo} 应当能编译: {e:?}"));
-    let actual = read(out.join("plan.sql"));
-    assert_eq!(
-        squash(&shown),
-        squash(&actual),
-        "{chapter} 教程里贴的 plan.sql 已与实现不一致：请同步两者"
-    );
-}
-
 #[test]
 fn tutorial_output_matches_implementation() {
     for (chapter, fixture) in REPORT_CHAPTERS {
@@ -472,13 +407,6 @@ fn tutorial_output_matches_implementation() {
 fn tutorial_rust_code_quotes_are_verbatim() {
     for chapter in QUOTE_CHAPTERS {
         assert_rust_quotes_are_verbatim(chapter, 5);
-    }
-}
-
-#[test]
-fn tutorial_generated_sql_matches_implementation() {
-    for (chapter, marker, demo) in SQL_CHAPTERS {
-        assert_tutorial_sql_matches(chapter, marker, demo);
     }
 }
 
@@ -500,15 +428,7 @@ fn every_example_has_a_lock_binding() {
             }
         }
     }
-    for ex in [
-        "00_m0_revenue",
-        "01_filter_extend_sort",
-        "02_join_group_agg",
-        "03_conditional_projection",
-        "04_select_distinct",
-        "05_aggregate_stats",
-        "06_memory_table",
-    ] {
+    for ex in ["00_m0_revenue", "06_memory_table"] {
         let text = read(repo.join("examples").join(format!("{ex}.pebble")));
         for line in text.lines() {
             let line = line.trim();

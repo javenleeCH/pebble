@@ -1,17 +1,15 @@
-//! 语义对拍：语言规则的「参考实现」与真实 DuckDB 上执行的 SQL，必须给出相同的结果。
+//! 语义对拍：语言规则的「参考实现」与真实原生执行结果，必须给出相同的结果。
 //!
 //! 两份实现是相互独立的：参考实现是语义层里的几十行 Rust（`pebble_semantics::cast`、
 //! 标准库的字符串函数）；被 DuckDB 执行的是后端生成的、带守卫的 SQL。
 //! 规范（04、07 章）是它们共同的依据——哪一边偏离了规范，这里都会红。
 //! 缺 duckdb 时跳过。
 
-use pebble_driver::{cmd_build, cmd_run, cmd_verify};
+use pebble_driver::{cmd_build, cmd_run_native, cmd_verify};
 use pebble_semantics::cast;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Once;
-
-mod support;
 
 static CWD: Once = Once::new();
 
@@ -84,8 +82,8 @@ fn run_to_csv(name: &str, src: &str) -> Vec<String> {
     let path = tmp.join("program.pebble");
     std::fs::write(&path, src.replace("{csv}", &csv_rel)).unwrap();
     let out = tmp.join(name);
-    cmd_build(&path, &locks_dir(), &out, None, None).expect("build");
-    let outcome = cmd_run(&out, None, None).expect("run");
+    cmd_build(&path, &locks_dir(), &out, None).expect("build");
+    let outcome = cmd_run_native(&out).expect("run native");
     assert!(outcome.ok, "{name}: {:?}", outcome.output_summary);
     assert!(cmd_verify(&out.join("manifest.json"), &outcome.receipt_path).is_ok());
     std::fs::read_to_string(repo().join(&csv_rel))
@@ -137,7 +135,7 @@ fn check_cells(context: &str, got: &[String], want: &[Cell]) {
     for (col, (g, w)) in got.iter().zip(want).enumerate() {
         assert!(
             matches_cell(g, w),
-            "{context}: 第 {} 列，DuckDB 给出 {g:?}，参考实现给出 {w:?}（整行 {got:?}）",
+            "{context}: 第 {} 列，后端给出 {g:?}，参考实现给出 {w:?}（整行 {got:?}）",
             col + 1
         );
     }
@@ -146,11 +144,8 @@ fn check_cells(context: &str, got: &[String], want: &[Cell]) {
 /// cast 的取值规则有两份实现（07 §7.8）：语义层的参考实现，和后端生成的守卫 SQL。
 /// 让真实 DuckDB 跑完整的边界值矩阵，逐格对拍。
 #[test]
-fn cast_matrix_on_duckdb_matches_the_reference_implementation() {
+fn cast_matrix_on_native_matches_the_reference_implementation() {
     set_repo_cwd();
-    if support::duckdb_or_skip("cast 对拍").is_none() {
-        return;
-    }
     let rows = run_to_csv(
         "cast_matrix",
         r#"Table("tests/data/casts.csv") as c
@@ -200,11 +195,8 @@ fn cast_matrix_on_duckdb_matches_the_reference_implementation() {
 /// 收敛到同一张表（不再用引擎自带的 `lower()`/`upper()`）。本测试的期望值直接
 /// 取自 Pebble 表：它就是规范本身，不是「Rust 的 to_lowercase」。
 #[test]
-fn string_builtins_on_duckdb_match_the_spec() {
+fn string_builtins_on_native_match_the_spec() {
     set_repo_cwd();
-    if support::duckdb_or_skip("字符串函数对拍").is_none() {
-        return;
-    }
     let rows = run_to_csv(
         "strings",
         r#"Table("tests/data/strings.csv") as t
@@ -244,11 +236,8 @@ fn string_builtins_on_duckdb_match_the_spec() {
 
 /// `round`（取偶）与 `abs`：后端用 FLOOR/MOD 拼出来的公式，对拍 Rust 标准库。
 #[test]
-fn round_and_abs_on_duckdb_match_rust() {
+fn round_and_abs_on_native_match_rust() {
     set_repo_cwd();
-    if support::duckdb_or_skip("round/abs 对拍").is_none() {
-        return;
-    }
     // .5 处的取偶、正负两侧、刚好小于 .5 的最大 f64、绝对值超过 2^53 的 .5（走取偶分支）、整数
     let xs: Vec<f64> = vec![
         0.5,
@@ -303,9 +292,6 @@ fn round_and_abs_on_duckdb_match_rust() {
 #[test]
 fn having_keeps_the_same_groups_as_a_filter_after_agg() {
     set_repo_cwd();
-    if support::duckdb_or_skip("having 端到端").is_none() {
-        return;
-    }
     let program = |op: &str| {
         format!(
             r#"Table("tests/data/orders.csv") as o
@@ -357,7 +343,7 @@ fn existing_programs_keep_their_hir_hash() {
     let out = std::env::temp_dir().join("pebble-it").join("hash-pin");
     let _ = std::fs::remove_dir_all(&out);
     let src = repo().join("examples").join("00_m0_revenue.pebble");
-    let summary = cmd_build(&src, &locks_dir(), &out, None, None).expect("build");
+    let summary = cmd_build(&src, &locks_dir(), &out, None).expect("build");
     assert_eq!(
         summary.hir_hash, "sha256:3d9c2af373df2c2fc09755f0bbdad04e0d5c24556c55e25c1b73a718f833e550",
         "pebble-semantics-0.2 下的样例 00 哈希"

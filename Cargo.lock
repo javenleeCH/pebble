@@ -585,7 +585,6 @@ version = "0.2.0"
 dependencies = [
  "clap",
  "pebble-diagnostic",
- "pebble-duckdb",
  "pebble-hir",
  "pebble-mlir",
  "pebble-parser",
@@ -595,16 +594,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
-]
-
-[[package]]
-name = "pebble-duckdb"
-version = "0.2.0"
-dependencies = [
- "pebble-diagnostic",
- "pebble-hir",
- "pebble-parser",
- "pebble-semantics",
 ]
 
 [[package]]

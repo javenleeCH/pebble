@@ -5,7 +5,6 @@ members = [
     "crates/pebble-parser",
     "crates/pebble-hir",
     "crates/pebble-semantics",
-    "crates/pebble-duckdb",
     "crates/pebble-driver",
     "crates/pebble-runtime",
     "crates/pebble-mlir",
