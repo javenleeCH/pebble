@@ -1,52 +1,17 @@
-//! pebble-hir：typed Logical HIR、Schema lock、BackendArtifact、Manifest/Receipt、
-//! canonical 序列化与内容寻址哈希。
+//! pebble-hir：typed Logical HIR（类型化中间表示）+ Schema lock + Physical Plan。
 //!
-//! HIR 是所有后端（native 运行时 / MLIR JIT / LLVM AOT）的唯一输入边界。
-//! Span 仅用于诊断；canonical 序列化剔除 Span、注释与别名拼写。
+//! 这是前端（parser + semantics）与执行器（runtime 解释器）之间的唯一边界。
+//! 学习精简版只保留核心结构；Span 仅用于诊断，不参与执行。
 
-pub mod canonical;
-pub mod case_map;
 pub mod locator;
 pub mod lock;
-pub mod manifest;
 pub mod physical;
 
 pub use locator::normalize_locator;
 pub use lock::{LockField, LockSource, LockType, SchemaLock};
-pub use manifest::{
-    BackendIdentity, CanonicalTerminalOptions, DatasetIdentity, ExecutionManifest,
-    ExecutionReceipt, ExecutionStatus, RunCode,
-};
 pub use physical::{PhysicalConfig, PhysicalOperator, PhysicalPlan, ScanFormat, lower_to_physical};
 
 use pebble_diagnostic::Span;
-use sha2::{Digest, Sha256};
-use std::fmt;
-
-/// 内容寻址哈希（SHA-256）。
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
-pub struct Hash(pub [u8; 32]);
-
-impl Hash {
-    pub fn of_bytes(domain: &str, body: &[u8]) -> Hash {
-        let mut h = Sha256::new();
-        h.update(domain.as_bytes());
-        h.update([0u8]);
-        h.update(body);
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&h.finalize());
-        Hash(out)
-    }
-}
-
-impl fmt::Display for Hash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for b in self.0 {
-            write!(f, "{:02x}", b)?;
-        }
-        Ok(())
-    }
-}
 
 /// 标量类型；可空性只由 `Opt` 表达，无平行 nullable 标志。
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -346,14 +311,8 @@ pub enum AggFunc {
 }
 
 pub enum SourceKind {
-    Table {
-        locator: String,
-        schema_lock_hash: Hash,
-    },
-    MemoryTable {
-        name: String,
-        schema_lock_hash: Hash,
-    },
+    Table { locator: String },
+    MemoryTable { name: String },
 }
 
 pub enum TerminalKind {

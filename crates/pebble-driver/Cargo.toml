@@ -13,19 +13,5 @@ pebble-diagnostic = { path = "../pebble-diagnostic" }
 pebble-parser = { path = "../pebble-parser" }
 pebble-hir = { path = "../pebble-hir" }
 pebble-semantics = { path = "../pebble-semantics" }
-pebble-mlir = { path = "../pebble-mlir" }
-# ch24：write 终端的 CSV 渲染（宿主层落盘，不经编译器 crate）
 pebble-runtime = { path = "../pebble-runtime" }
 clap = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-sha2 = { workspace = true }
-
-[features]
-# ch19：`pebble run --backend native-jit`——谓词等真计算编译成 MLIR 机器码。
-# 需要 MLIR C 库（Windows: tools/llvm/install；Linux: apt libmlir-dev）
-mlir-jit = ["pebble-mlir/mlir-jit"]
-
-[dev-dependencies]
-# 属性测试：随机 token 汤与随机流水线，钉住「任意输入不 panic、诊断永远可渲染」
-proptest = "1"

@@ -1,765 +1,243 @@
-//! pebble-driver：build / run / verify / lock 四幕证据链编排。
+//! pebble-driver：学习精简版的命令行编排。
 //!
-//! build：源码 → canonical HIR + hash → manifest（含静态预算与配额）；被审工件即 HIR。
-//! run：TOCTOU 数据哈希核对 → canonical HIR 核对 → 原生后端执行（native / native-jit / aot）
-//!      → ExecutionReceipt。
-//! verify：核对「已审 manifest == 本次执行提交的工件」。
-//! lock：生成 Schema lock（schema-as-code，含 max_rows 行数上界承诺）。
-
-pub mod budget;
+//! 只保留编译器的核心四幕：
+//! - `build`：源码 → 词法/语法 → 语义检查 → HIR → 写出可读的 plan.txt
+//! - `run`：源码 → ... → HIR → PhysicalPlan → Rust 解释器执行 → 输出结果
+//! - `lock`：为数据源生成 Schema lock（字段名/类型/可空性）
+//!
+//! 已移除：MLIR JIT / LLVM AOT / 证据链（manifest、receipt、verify、哈希、预算配额）。
+//! 这些在 main 分支的完整版里。
 
 use pebble_hir::{
-    BackendIdentity, CanonicalTerminalOptions, DatasetIdentity, ExecutionManifest,
-    ExecutionReceipt, ExecutionStatus, Hash, LockField, LockSource, LockType, RunCode, SchemaLock,
+    Hir, HirNode, LockField, LockSource, LockType, SchemaLock, SourceKind, TerminalKind,
 };
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub const COMPILER_VERSION: &str = concat!("pebble ", env!("CARGO_PKG_VERSION"));
-
-/// 内部错误（panic 被兜住）的退出码。
-///
-/// 已有契约：0 成功 / 1 环境 / 2 编译诊断 / 3 执行失败 / 4 验证失败。
-/// 70（sysexits 的 EX_SOFTWARE）留给「编译器自己的 bug」——用户看到这一条就该报 issue，
-/// 而不是去改自己的流水线。
 pub const EXIT_INTERNAL_ERROR: i32 = 70;
 
-/// 安装单行 panic hook：用户不需要 backtrace，需要一句「这是编译器的问题」。
-///
-/// 默认 hook 会把 panic 位置、调用栈（若设置了 `RUST_BACKTRACE`）、线程名一起打到 stderr，
-/// 与「单行 `[pebble]` 消息」的契约相冲突；这里换成一行，再由 [`guard_internal`] 定退出码。
-pub fn install_panic_hook() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        std::panic::set_hook(Box::new(|info| {
-            eprintln!("[pebble] 内部错误: {}", panic_line(info));
-        }));
-    });
-}
-
-/// 把一次 panic 渲染成一行：消息 + 位置，换行折成空格（保持「单行」）。
-fn panic_line(info: &std::panic::PanicHookInfo<'_>) -> String {
-    let payload = info.payload();
-    let message = payload
-        .downcast_ref::<&str>()
-        .map(|s| (*s).to_string())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "未知 panic".to_string());
-    let message = message.replace(['\n', '\r'], " ");
-    match info.location() {
-        Some(loc) => format!(
-            "{message}（{}:{}，这是编译器缺陷，请附源码与命令反馈）",
-            loc.file(),
-            loc.line()
-        ),
-        None => format!("{message}（这是编译器缺陷，请附源码与命令反馈）"),
-    }
-}
-
-/// 兜住内部 panic：正常返回 `f` 的退出码，panic 时返回 [`EXIT_INTERNAL_ERROR`]。
-///
-/// 与 [`install_panic_hook`] 配套：hook 负责说一句人话，这里负责不让进程以 101 退出。
-pub fn guard_internal<F: FnOnce() -> i32>(f: F) -> i32 {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(EXIT_INTERNAL_ERROR)
-}
-
-/// 原子落盘：先写同目录的临时文件，再 rename 覆盖目标。
-///
-/// 直接 `fs::write` 在 Ctrl-C、CI 超时、断电时会留下半截工件。半截的 `manifest.json`
-/// 比没有更糟——它看起来像一个能读的文件，下游会把「读到一半」当成「内容就是这样」。
-/// 同目录是必须的：跨卷 rename 不是原子的。
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "artifact".to_string());
-    let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
-    std::fs::write(&tmp, bytes)?;
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
-}
-
-pub struct BuildSummary {
-    pub out_dir: PathBuf,
-    pub hir_hash: String,
-    pub artifact_hash: String,
-    pub manifest_hash: String,
-}
-
-// expect_err / assert_eq 需要 Debug；手写避免逐字段 derive 的噪音
-impl std::fmt::Debug for BuildSummary {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BuildSummary")
-            .field("out_dir", &self.out_dir.display().to_string())
-            .field("hir_hash", &self.hir_hash)
-            .field("artifact_hash", &self.artifact_hash)
-            .field("manifest_hash", &self.manifest_hash)
-            .finish()
-    }
-}
-
-/// 编译/构建失败。
-///
-/// - `report`：应当原样写到 stderr 的全部文本（编译诊断的渲染，或 `[pebble]` 开头的环境消息）；
-/// - `code`：进程退出码。1 = 环境问题（文件、lock、IO），2 = 编译期诊断。
-///
-/// 库函数不直接打印，而是把报告作为**数据**返回：这样「用户到底看到了什么」才能被测试断言。
+/// 一次失败的统一表示：退出码 + 完整报告文本（诊断可能不止一条）。
 #[derive(Debug)]
-pub struct CompileFailure {
-    pub code: u16,
+pub struct Failure {
+    pub code: i32,
     pub report: String,
 }
 
-impl CompileFailure {
-    /// 环境问题（读取失败、lock 目录缺失……）：单行 `[pebble] …` 消息。
-    fn env(code: u16, message: impl std::fmt::Display) -> Self {
-        CompileFailure {
-            code,
-            report: fail_msg(&message.to_string()),
+impl Failure {
+    fn env(message: impl std::fmt::Display) -> Self {
+        Failure {
+            code: 1,
+            report: format!("[pebble] {message}"),
         }
     }
 
-    /// 编译期诊断：渲染**全部**诊断（按源码位置排序，末尾附汇总行）。
     fn diagnostics(source: &str, filename: &str, diags: &pebble_diagnostic::DiagBag) -> Self {
-        CompileFailure {
+        Failure {
             code: 2,
             report: pebble_diagnostic::render_all(source, filename, diags),
         }
     }
-}
 
-fn fail_msg(msg: &str) -> String {
-    format!("[pebble] {}", msg)
-}
-
-/// ch13：配额要求静态预算，但有源缺 max_rows → 拒绝并指出缺承诺的源。
-fn budget_unavailable_diag(
-    program: &pebble_parser::Program,
-    catalog: &pebble_semantics::Catalog,
-    hir: &pebble_hir::Hir,
-) -> pebble_diagnostic::DiagBag {
-    let mut diags = pebble_diagnostic::DiagBag::new();
-    for node in &hir.nodes {
-        if let pebble_hir::HirNode::Source { kind, base, .. } = node {
-            let identity = match kind {
-                pebble_hir::SourceKind::Table { locator, .. } => format!("table:{}", locator),
-                pebble_hir::SourceKind::MemoryTable { name, .. } => format!("memory:{}", name),
-            };
-            let missing = catalog
-                .get(&identity)
-                .map(|l| l.max_rows.is_none())
-                .unwrap_or(true);
-            if missing {
-                diags.error(
-                    pebble_diagnostic::Code::SemBudgetExceeded,
-                    format!(
-                        "配额检查需要全部源声明行数上界：`{}` 的 lock 缺 max_rows",
-                        identity
-                    ),
-                    base.span,
-                );
-                return diags;
-            }
+    fn runtime(message: impl std::fmt::Display) -> Self {
+        Failure {
+            code: 3,
+            report: format!("[pebble] {message}"),
         }
     }
-    diags.error(
-        pebble_diagnostic::Code::SemBudgetExceeded,
-        "无法建立静态预算",
-        program.pipeline.span,
-    );
-    diags
 }
 
-/// `pebble build <file> --locks <dir> [--out <dir>] [--quota-rows N]`
+/// 安装单行 panic hook：编译器自身 bug 不应把 backtrace 糊到用户脸上。
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!("[pebble] 内部错误: {}", info);
+    }));
+}
+
+/// 兜住 panic：正常返回 `f` 的退出码，panic 时返回 70。
+pub fn guard_internal<F: FnOnce() -> i32>(f: F) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(EXIT_INTERNAL_ERROR)
+}
+
+/// 编译前端：源码 → AST → 语义检查 → HIR。
 ///
-/// ch13（M3）：`--quota-rows` 触发静态预算检查——最坏情况输出超过配额即拒绝构建
-/// （SEM-018，诊断指向肇事算子）；预算与配额都写入 manifest，成为被审内容。
-pub fn cmd_build(
+/// 所有编译器阶段都在这里按顺序发生，读这个函数就能看到整条前端流水线。
+pub fn compile_frontend(
     src: &Path,
     locks_dir: &Path,
-    out_dir: &Path,
-    quota_rows: Option<u64>,
-) -> Result<BuildSummary, CompileFailure> {
-    let source = match std::fs::read_to_string(src) {
-        Ok(s) => s,
-        Err(e) => return Err(CompileFailure::env(1, format!("读取源文件失败: {}", e))),
-    };
+) -> Result<(Hir, pebble_semantics::Catalog), Failure> {
+    let source =
+        std::fs::read_to_string(src).map_err(|e| Failure::env(format!("读取源文件失败: {e}")))?;
     let filename = src
         .file_name()
         .and_then(|f| f.to_str())
         .unwrap_or("pipeline.pebble")
         .to_string();
 
-    // 1. parse。Err(部分 AST) 表示解析阶段发生过恢复：
-    //    带伤的树不进入语义层（08-diagnostics §8.6 第 4 条），诊断已经全部收集完毕。
+    // 1. 词法 + 语法 → AST
     let mut diags = pebble_diagnostic::DiagBag::new();
     let program = match pebble_parser::parse(&source, &mut diags) {
         Ok(p) => p,
-        Err(_partial) => return Err(CompileFailure::diagnostics(&source, &filename, &diags)),
+        Err(_partial) => return Err(Failure::diagnostics(&source, &filename, &diags)),
     };
 
-    // 2. catalog
-    let catalog = match pebble_semantics::Catalog::load_dir(locks_dir) {
-        Ok(c) => c,
-        Err(e) => return Err(CompileFailure::env(1, e)),
-    };
+    // 2. 加载 Schema lock（表结构声明）
+    let catalog = pebble_semantics::Catalog::load_dir(locks_dir).map_err(Failure::env)?;
 
-    // 3. semantics → HIR。任一 Error 存在时不产出 HIR，更不会走到下面的 codegen。
+    // 3. 类型检查 + lowering → HIR
     let hir = match pebble_semantics::compile(&program, &catalog, &mut diags) {
         Some(h) => h,
-        None => return Err(CompileFailure::diagnostics(&source, &filename, &diags)),
+        None => return Err(Failure::diagnostics(&source, &filename, &diags)),
     };
-    let hir_hash = pebble_semantics::hir_hash(&hir);
 
-    // 3.5 ch13 静态预算：从 lock 的 max_rows 承诺推导最坏情况输出行数。
-    //     有配额但预算不可用（源缺 max_rows）→ 同样拒绝：宁可不放行，不静默降级。
-    let max_rows_of = |kind: &pebble_hir::SourceKind| -> Option<u64> {
-        let identity = match kind {
-            pebble_hir::SourceKind::Table { locator, .. } => format!("table:{}", locator),
-            pebble_hir::SourceKind::MemoryTable { name, .. } => format!("memory:{}", name),
-        };
-        catalog.get(&identity).and_then(|l| l.max_rows)
-    };
-    let budget = budget::estimate(&hir, &max_rows_of, quota_rows);
-    let estimated = budget.bound.map(|b| b.min(u64::MAX as u128) as u64);
-    if quota_rows.is_some() {
-        match budget.bound {
-            None => {
-                return Err(CompileFailure::diagnostics(
-                    &source,
-                    &filename,
-                    &budget_unavailable_diag(&program, &catalog, &hir),
-                ));
-            }
-            Some(b) if b > quota_rows.unwrap_or(0) as u128 => {
-                let mut diags2 = pebble_diagnostic::DiagBag::new();
-                let span = budget
-                    .culprit
-                    .unwrap_or_else(|| program.pipeline.source.span());
-                diags2.error(
-                    pebble_diagnostic::Code::SemBudgetExceeded,
-                    format!(
-                        "静态预算超限：最坏情况输出约 {} 行 > 配额 {} 行",
-                        b.min(9_999_999_999_999_999),
-                        quota_rows.unwrap_or(0)
-                    ),
-                    span,
-                );
-                return Err(CompileFailure::diagnostics(&source, &filename, &diags2));
-            }
-            _ => {}
-        }
-    }
+    Ok((hir, catalog))
+}
 
-    // 4. 被审工件是 canonical HIR（native / native-jit / aot 共用同一份已审 HIR）
-    let lock_of = |kind: &pebble_hir::SourceKind| -> Option<SchemaLock> {
-        let identity = match kind {
-            pebble_hir::SourceKind::Table { locator, .. } => format!("table:{}", locator),
-            pebble_hir::SourceKind::MemoryTable { name, .. } => format!("memory:{}", name),
-        };
-        catalog.get(&identity).cloned()
-    };
-    // 5. dataset 身份 + 内容哈希（TOCTOU 证据）
-    let mut schema_lock_hashes = Vec::new();
-    let mut dataset_identities = Vec::new();
-    for node in &hir.nodes {
-        if let pebble_hir::HirNode::Source { kind, .. } = node {
-            let (identity, data_file) = match kind {
-                pebble_hir::SourceKind::Table { locator, .. } => {
-                    (format!("table:{}", locator), Some(locator.clone()))
-                }
-                pebble_hir::SourceKind::MemoryTable { name, .. } => {
-                    let df = lock_of(kind).and_then(|l| match &l.source {
-                        LockSource::MemoryTable { data_file, .. } => data_file.clone(),
-                        _ => None,
-                    });
-                    (format!("memory:{}", name), df)
-                }
-            };
-            let lock = lock_of(kind).expect("语义层已校验 lock 存在");
-            schema_lock_hashes.push(format!("sha256:{}", lock.validate().expect("已校验")));
-            let content_hash = data_file
-                .as_ref()
-                .filter(|f| Path::new(f).exists())
-                .map(|f| hash_file(Path::new(f)));
-            dataset_identities.push(DatasetIdentity {
-                identity,
-                lock_hash: format!("sha256:{}", lock.validate().expect("已校验")),
-                content_hash,
-                data_file,
-            });
-        }
-    }
+/// `pebble build <file> --locks <dir> [--out <dir>]`
+#[derive(Debug)]
+pub struct BuildSummary {
+    pub out_dir: PathBuf,
+    pub plan_path: PathBuf,
+    pub nodes: usize,
+}
 
-    // 6. manifest：被审工件是 canonical HIR，artifact_hash 即 hir_hash
-    let terminal_options = match &hir.nodes[hir.root as usize] {
-        pebble_hir::HirNode::Terminal { kind, .. } => match kind {
-            pebble_hir::TerminalKind::Write { path } => {
-                CanonicalTerminalOptions::Write { path: path.clone() }
-            }
-            pebble_hir::TerminalKind::Collect => CanonicalTerminalOptions::Collect,
-            pebble_hir::TerminalKind::Print => CanonicalTerminalOptions::Print,
-        },
-        _ => unreachable!("root 是终端"),
-    };
-    let hir_hash_text = format!("sha256:{}", hir_hash);
-    let manifest = ExecutionManifest {
-        manifest_version: ExecutionManifest::MANIFEST_VERSION,
-        hir_hash: hir_hash_text.clone(),
-        schema_lock_hashes,
-        dataset_identities,
-        semantics_version: hir.semantics_version.clone(),
-        compiler_version: COMPILER_VERSION.to_string(),
-        artifact_hash: hir_hash_text.clone(),
-        terminal_options,
-        // ch13（M3）：预算与配额进入 manifest——审批者在审阅时就能看到最坏情况
-        estimated_max_output_rows: estimated,
-        quota_rows,
-    };
-    let manifest_hash = manifest.compute_hash();
-
-    // 7. 写出工件
-    std::fs::create_dir_all(out_dir)
-        .map_err(|e| CompileFailure::env(1, format!("创建输出目录失败: {}", e)))?;
-    let write = |name: &str, bytes: &[u8], note: &str| {
-        write_atomic(&out_dir.join(name), bytes)
-            .map_err(|e| CompileFailure::env(1, format!("写出 {} 失败: {}", note, e)))
-    };
-    write(
-        "canonical.hir",
-        &pebble_semantics::canonical_bytes(&hir),
-        "canonical HIR",
-    )?;
-    write(
-        "manifest.json",
-        serde_json::to_vec_pretty(&manifest).unwrap().as_slice(),
-        "manifest",
-    )?;
-    write("plan.txt", hir.dump().as_bytes(), "HIR dump")?;
-
+pub fn cmd_build(src: &Path, locks_dir: &Path, out_dir: &Path) -> Result<BuildSummary, Failure> {
+    let (hir, _catalog) = compile_frontend(src, locks_dir)?;
+    std::fs::create_dir_all(out_dir).map_err(|e| Failure::env(format!("创建输出目录失败: {e}")))?;
+    let plan_path = out_dir.join("plan.txt");
+    std::fs::write(&plan_path, hir.dump())
+        .map_err(|e| Failure::env(format!("写出 plan.txt 失败: {e}")))?;
     Ok(BuildSummary {
         out_dir: out_dir.to_path_buf(),
-        hir_hash: hir_hash_text.clone(),
-        artifact_hash: hir_hash_text,
-        manifest_hash: format!("sha256:{}", manifest_hash),
+        plan_path,
+        nodes: hir.nodes.len(),
     })
 }
 
-fn hash_file(path: &Path) -> String {
-    use sha2::{Digest, Sha256};
-    match std::fs::read(path) {
-        Ok(bytes) => {
-            let mut h = Sha256::new();
-            h.update(&bytes);
-            format!("sha256:{}", Hash(h.finalize().into()))
-        }
-        Err(_) => "sha256:unavailable".to_string(),
-    }
+/// `pebble run <file> --locks <dir>`：编译并立即用 Rust 解释器执行。
+#[derive(Debug)]
+pub struct RunSummary {
+    pub text: String,
 }
 
-// ---------- run ----------
+pub fn cmd_run(src: &Path, locks_dir: &Path) -> Result<RunSummary, Failure> {
+    let (hir, catalog) = compile_frontend(src, locks_dir)?;
 
-pub struct RunOutcome {
-    pub receipt_path: PathBuf,
-    pub ok: bool,
-    pub output_summary: Option<String>,
-}
-
-// ---------- native run（ch16） ----------
-
-/// `pebble run <build_dir> --backend native`
-///
-/// ch16（M4）：用 Rust 解释器执行 PhysicalPlan（ch15 的求值器/执行器）。
-/// 不经过 DuckDB——canonical.hir → 反序列化 → PhysicalPlan → 逐行执行。
-///
-/// 与 DuckDB 路径的差异：
-/// - 输入工件是 canonical.hir（HIR 哈希），不是 plan.sql（SQL 工件哈希）
-/// - 执行者是 Rust 解释器（无外部引擎），engine version = 编译器自身版本
-/// - TOCTOU 数据哈希核对照做（防数据被换）
-pub fn cmd_run_native(build_dir: &Path) -> Result<RunOutcome, String> {
-    run_native_impl(build_dir, false)
-}
-
-/// ch19：MLIR JIT 后端——谓词等真计算编译成机器码（`--features mlir-jit` 构建）。
-/// 非 feature 构建给出明确错误（不静默降级到解释器——诚实拒绝）。
-pub fn cmd_run_native_jit(build_dir: &Path) -> Result<RunOutcome, String> {
-    run_native_impl(build_dir, true)
-}
-
-fn run_native_impl(build_dir: &Path, jit: bool) -> Result<RunOutcome, String> {
-    let manifest: ExecutionManifest = load_json(&build_dir.join("manifest.json"))?;
-    let manifest_hash = format!("sha256:{}", manifest.compute_hash());
-    let engine_name = if jit { "native-jit" } else { "native-rust" };
-
-    // ch22：语义版本绑定——旧 manifest 按旧语义审批，新二进制按新语义执行
-    // 会让「审批即承诺」失效（例：lower/upper 的映射定义变了）。宁可拒绝。
-    if let Some(outcome) =
-        reject_semantics_mismatch(build_dir, &manifest, &manifest_hash, engine_name)
-    {
-        return Ok(outcome);
-    }
-
-    // 1. 读取 canonical.hir（native 路径的输入工件）
-    let hir_bytes = std::fs::read(build_dir.join("canonical.hir"))
-        .map_err(|e| format!("读取 canonical.hir 失败: {}", e))?;
-
-    // 2. 反序列化 → HIR
-    let hir = pebble_hir::canonical::canonical_hir(&hir_bytes)
-        .map_err(|e| format!("canonical.hir 解析失败: {}", e))?;
-
-    // 3. HIR 哈希核对（与 manifest.hir_hash 一致）
-    let hir_hash = format!("sha256:{}", pebble_semantics::hir_hash(&hir));
-    if hir_hash != manifest.hir_hash {
-        let receipt = failed_receipt(
-            &manifest,
-            &manifest_hash,
-            &hir_hash,
-            engine_name,
-            RunCode::IoFailure,
-            "canonical.hir 哈希与 manifest.hir_hash 不一致（工件被篡改或损坏）",
-        );
-        return write_receipt(build_dir, receipt, false, None);
-    }
-
-    // 4. TOCTOU 数据哈希核对（与 DuckDB 路径相同）
-    for ds in &manifest.dataset_identities {
-        if let (Some(_expected), Some(file)) = (&ds.content_hash, &ds.data_file) {
-            let current = hash_file(Path::new(file));
-            if current != *ds.content_hash.as_ref().unwrap() {
-                let receipt = failed_receipt(
-                    &manifest,
-                    &manifest_hash,
-                    &hir_hash,
-                    engine_name,
-                    RunCode::SchemaValidation,
-                    &format!("数据文件 {} TOCTOU 不一致", file),
-                );
-                return write_receipt(build_dir, receipt, false, None);
-            }
-        } else if ds.data_file.is_none() {
-            let receipt = failed_receipt(
-                &manifest,
-                &manifest_hash,
-                &hir_hash,
-                engine_name,
-                RunCode::IoFailure,
-                &format!("数据集 {} 无数据定位", ds.identity),
-            );
-            return write_receipt(build_dir, receipt, false, None);
-        } else {
-            let receipt = failed_receipt(
-                &manifest,
-                &manifest_hash,
-                &hir_hash,
-                engine_name,
-                RunCode::SchemaValidation,
-                "数据文件在 build 时不存在，无法建立内容快照",
-            );
-            return write_receipt(build_dir, receipt, false, None);
-        }
-    }
-
-    // 5. 读取**全部**数据源（ch20：join 流水线有多个源；键 = Scan locator）
-    //    identity 形如 `table:{locator}` / `memory:{name}`——Scan 的 locator 正是
-    //    去掉前缀后的那段（见 pebble-hir/src/physical.rs 的 Source → Scan 映射）。
-    let mut sources: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for ds in &manifest.dataset_identities {
-        let file = ds
-            .data_file
-            .as_ref()
-            .ok_or_else(|| format!("数据集 {} 无数据定位", ds.identity))?;
-        let key = ds
-            .identity
-            .strip_prefix("table:")
-            .or_else(|| ds.identity.strip_prefix("memory:"))
-            .unwrap_or(&ds.identity)
-            .to_string();
-        let text = std::fs::read_to_string(file)
-            .map_err(|e| format!("读取数据文件 {} 失败: {}", file, e))?;
-        sources.insert(key, text);
-    }
-
-    // 6. HIR → PhysicalPlan → 执行（引擎按 jit 分派；差分保证两者结果一致）
-    let plan = pebble_hir::lower_to_physical(&hir);
-    let result = if jit {
-        #[cfg(feature = "mlir-jit")]
-        let r = {
-            // ch27：行级链（filter/extend/select）优先走**批函数**——
-            // 行循环在机器码里（scf.for），宿主只做 CSV 解码与缓冲区分配。
-            // ch28：聚合链（filter → HashAggregate）走**聚合批函数**——
-            // 开放寻址探测与累加也在机器码里。
-            // 形状不匹配（字符串列、链后还有屏障算子）时回退行式。
-            match pebble_mlir::try_execute_agg(&plan, &sources) {
-                Some(agg_result) => agg_result,
-                None => match pebble_mlir::try_execute_batch(&plan, &sources) {
-                    Some(batch_result) => batch_result,
-                    None => pebble_mlir::execute_plan_jit_sources(&plan, &sources),
-                },
-            }
-        };
-        #[cfg(not(feature = "mlir-jit"))]
-        let r: Result<pebble_mlir::NativeResult, String> =
-            Err("此 pebble 二进制未启用 mlir-jit feature——重新构建：\
-             cargo build -p pebble-driver --features mlir-jit（需 MLIR C 库）"
-                .into());
-        r
-    } else {
-        pebble_mlir::execute_plan_sources(&plan, &sources)
-    };
-
-    // 7. 生成 receipt 与输出
-    // 7. 输出：write 终端真落盘（ch24），collect/print 走摘要
-    let (status, output_summary) = match result {
-        Ok(native) => {
-            match &manifest.terminal_options {
-                CanonicalTerminalOptions::Write { path } => {
-                    // 受控终端效应：计算核心不落盘，宿主层负责写文件。
-                    // 渲染走 pebble_runtime::csv_out 的统一 CSV 规则，原子写避免半截输出。
-                    let csv = pebble_runtime::render_csv(&native);
-                    match write_atomic(Path::new(path), csv.as_bytes()) {
-                        Ok(()) => (
-                            ExecutionStatus::Ok,
-                            Some(format!(
-                                "write → {}（已写出，{} 行）",
-                                path,
-                                native.rows.len()
-                            )),
-                        ),
-                        Err(e) => (
-                            ExecutionStatus::Failed {
-                                code: RunCode::IoFailure,
-                                message: format!("写出 {} 失败: {}", path, e),
-                            },
-                            None,
-                        ),
+    // 1. 收集数据源（Table 的 locator 就是文件路径；MemoryTable 的 data_file 来自 lock）
+    let mut sources: HashMap<String, String> = HashMap::new();
+    for node in &hir.nodes {
+        if let HirNode::Source { kind, .. } = node {
+            let (key, file) = match kind {
+                SourceKind::Table { locator } => (locator.clone(), locator.clone()),
+                SourceKind::MemoryTable { name } => {
+                    let lock = catalog
+                        .get(&format!("memory:{name}"))
+                        .ok_or_else(|| Failure::env(format!("数据源 memory:{name} 缺少 lock")))?;
+                    let file = match &lock.source {
+                        LockSource::MemoryTable { data_file, .. } => data_file.clone(),
+                        _ => None,
                     }
+                    .ok_or_else(|| {
+                        Failure::env(format!("数据源 memory:{name} 未声明 data_file"))
+                    })?;
+                    (name.clone(), file)
                 }
-                CanonicalTerminalOptions::Print => {
-                    // ch29：print 是受控终端效应——真落 stdout（CSV 文本，含表头），
-                    // 与 write 同一套渲染规则。摘要同时保留（回执里要有证据）。
-                    let csv = pebble_runtime::render_csv(&native);
-                    print!("{csv}");
-                    let _ = std::io::Write::flush(&mut std::io::stdout());
-                    (
-                        ExecutionStatus::Ok,
-                        Some(format!("print → stdout（{} 行）", native.rows.len())),
-                    )
-                }
-                _ => {
-                    // 渲染输出：行数 + 前几行；行渲染与 write 落盘共用同一套 CSV 规则：
-                    // null 渲染成裸空、空串渲染成 `""`、必要时加引号。
-                    let lines: Vec<String> = native
-                        .rows
-                        .iter()
-                        .map(|row| pebble_runtime::csv_out::render_row(row, &native.columns))
-                        .collect();
-                    let body = lines
-                        .iter()
-                        .take(11)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let summary = if lines.len() > 11 {
-                        format!("{} 行结果（前 11 行）：\n{}", lines.len(), body)
-                    } else {
-                        format!("{} 行结果：\n{}", lines.len(), body)
-                    };
-                    (ExecutionStatus::Ok, Some(summary))
-                }
+            };
+            let text = std::fs::read_to_string(&file)
+                .map_err(|e| Failure::runtime(format!("读取数据文件 {file} 失败: {e}")))?;
+            sources.insert(key, text);
+        }
+    }
+
+    // 2. Logical HIR → PhysicalPlan → 解释器执行
+    let plan = pebble_hir::lower_to_physical(&hir);
+    let native = pebble_runtime::execute_plan_sources(&plan, &sources).map_err(Failure::runtime)?;
+
+    // 3. 终端输出：collect / print / write
+    let root = &hir.nodes[hir.root as usize];
+    let terminal = match root {
+        HirNode::Terminal { kind, .. } => kind,
+        _ => return Err(Failure::runtime("内部错误：HIR 根不是终端节点")),
+    };
+    let text = match terminal {
+        TerminalKind::Write { path } => {
+            let csv = pebble_runtime::render_csv(&native);
+            std::fs::write(path, csv)
+                .map_err(|e| Failure::runtime(format!("写出 {path} 失败: {e}")))?;
+            format!("write → {path}（{} 行）", native.rows.len())
+        }
+        TerminalKind::Print => {
+            let csv = pebble_runtime::render_csv(&native);
+            print!("{csv}");
+            format!("print → stdout（{} 行）", native.rows.len())
+        }
+        TerminalKind::Collect => {
+            let lines: Vec<String> = native
+                .rows
+                .iter()
+                .map(|row| pebble_runtime::csv_out::render_row(row, &native.columns))
+                .collect();
+            let shown: Vec<String> = lines.iter().take(11).cloned().collect();
+            if lines.len() > shown.len() {
+                format!("{} 行结果（前 11 行）：\n{}", lines.len(), shown.join("\n"))
+            } else {
+                format!("{} 行结果：\n{}", lines.len(), shown.join("\n"))
             }
         }
-        Err(e) => (
-            ExecutionStatus::Failed {
-                code: RunCode::IoFailure,
-                message: e,
-            },
-            None,
-        ),
     };
-
-    let receipt = ExecutionReceipt {
-        receipt_version: ExecutionReceipt::RECEIPT_VERSION,
-        manifest_hash: manifest_hash.clone(),
-        // native 路径的输入工件是 canonical HIR，不是 SQL
-        submitted_artifact_hash: hir_hash,
-        actual_engine: BackendIdentity {
-            name: engine_name.into(),
-            version: COMPILER_VERSION.to_string(),
-        },
-        status: status.clone(),
-        output_summary: output_summary.clone(),
-    };
-    let ok = matches!(status, ExecutionStatus::Ok);
-    write_receipt(build_dir, receipt, ok, output_summary)
+    Ok(RunSummary { text })
 }
 
-fn failed_receipt(
-    _manifest: &ExecutionManifest,
-    manifest_hash: &str,
-    artifact_hash: &str,
-    engine_name: &str,
-    code: RunCode,
-    message: &str,
-) -> ExecutionReceipt {
-    ExecutionReceipt {
-        receipt_version: ExecutionReceipt::RECEIPT_VERSION,
-        manifest_hash: manifest_hash.to_string(),
-        submitted_artifact_hash: artifact_hash.to_string(),
-        actual_engine: BackendIdentity {
-            name: engine_name.into(),
-            version: COMPILER_VERSION.to_string(),
-        },
-        status: ExecutionStatus::Failed {
-            code,
-            message: message.to_string(),
-        },
-        output_summary: None,
-    }
-}
-
-fn write_receipt(
-    build_dir: &Path,
-    receipt: ExecutionReceipt,
-    ok: bool,
-    summary: Option<String>,
-) -> Result<RunOutcome, String> {
-    let receipt_path = build_dir.join("receipt.json");
-    write_atomic(
-        &receipt_path,
-        &serde_json::to_vec_pretty(&receipt).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("写出 receipt 失败: {}", e))?;
-    Ok(RunOutcome {
-        receipt_path,
-        ok,
-        output_summary: summary,
-    })
-}
-
-fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("读取 {} 失败: {}", path.display(), e))?;
-    serde_json::from_str(&text).map_err(|e| format!("解析 {} 失败: {}", path.display(), e))
-}
-
-/// ch22：语义版本绑定的守卫——manifest 声明的语义版本与本二进制不一致时拒绝执行，
-/// 写失败回执（RUN-005）。返回 `Some(outcome)` 表示已拒绝。
+/// `pebble lock <table|memory> <locator|name> [--data-file f] name:type[?]...`
 ///
-/// 为什么必须拒绝：语义变更（如 lower/upper 的映射定义）会让「按旧语义审批的
-/// manifest」在新二进制下跑出不同结果——证据链的「审批即承诺」当场失效。
-fn reject_semantics_mismatch(
-    build_dir: &Path,
-    manifest: &ExecutionManifest,
-    manifest_hash: &str,
-    engine_name: &str,
-) -> Option<RunOutcome> {
-    if manifest.semantics_version == pebble_hir::SEMANTICS_VERSION {
-        return None;
-    }
-    let message = format!(
-        "已审 manifest 的语义版本 {} 与本二进制的 {} 不一致——拒绝执行（用匹配的版本重新 build）",
-        manifest.semantics_version,
-        pebble_hir::SEMANTICS_VERSION
-    );
-    let receipt = failed_receipt(
-        manifest,
-        manifest_hash,
-        &manifest.artifact_hash,
-        engine_name,
-        RunCode::SemanticsMismatch,
-        &message,
-    );
-    write_receipt(build_dir, receipt, false, None).ok()
-}
-
-// ---------- verify ----------
-
-/// `pebble verify <manifest.json> <receipt.json>`：一致性 + 绑定核验；Ok(()) = APPROVED。
-pub fn cmd_verify(manifest_path: &Path, receipt_path: &Path) -> Result<(), Vec<String>> {
-    let manifest: ExecutionManifest = load_json(manifest_path).map_err(|e| vec![e])?;
-    let receipt: ExecutionReceipt = load_json(receipt_path).map_err(|e| vec![e])?;
-    pebble_hir::manifest::verify(&manifest, &receipt)
-}
-
-// ---------- lock ----------
-
-/// `pebble lock table <locator> <field>...` / `pebble lock memory <name> [--data-file f] <field>...`
-/// 字段格式：`name:type` 或 `name:type?`（可选）。ch13：`--max-rows N` 声明行数上界
-/// （宿主对数据规模的**承诺**，进 lock 主体哈希，参与静态预算）。
+/// 生成一个 Schema lock JSON 文件（学习版 lock 只有字段声明，不含哈希/配额）。
 pub fn cmd_lock(args: &[String], out: &Path) -> Result<(), String> {
     if args.len() < 2 {
         return Err(
-            "用法: pebble lock <table|memory> <locator|name> [--data-file f] [--max-rows N] name:type[?]..."
+            "用法: pebble lock <table|memory> <locator|name> [--data-file f] name:type[?]..."
                 .into(),
         );
     }
     let kind = args[0].as_str();
     let rest = &args[1..];
-    // 通用旗标解析：--max-rows 对 table/memory 都合法
-    let mut max_rows: Option<u64> = None;
-    let mut filtered: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < rest.len() {
-        if rest[i] == "--max-rows" {
-            let Some(v) = rest.get(i + 1) else {
-                return Err("--max-rows 需要一个数值参数".into());
-            };
-            max_rows = Some(
-                v.parse::<u64>()
-                    .map_err(|_| format!("--max-rows 不是数字：{v}"))?,
-            );
-            i += 2;
-        } else {
-            filtered.push(rest[i].clone());
-            i += 1;
-        }
-    }
-    let rest = &filtered;
-    let (source, mut field_args) = match kind {
-        "table" => {
-            let locator = rest[0].clone();
-            (LockSource::Table { locator }, rest[1..].to_vec())
-        }
+    let (source, field_args) = match kind {
+        "table" => (
+            LockSource::Table {
+                locator: rest[0].clone(),
+            },
+            rest[1..].to_vec(),
+        ),
         "memory" => {
             let name = rest[0].clone();
             let mut data_file = None;
-            let mut rest2: Vec<String> = Vec::new();
+            let mut fields = Vec::new();
             let mut i = 1;
             while i < rest.len() {
                 if rest[i] == "--data-file" {
                     data_file = rest.get(i + 1).cloned();
                     i += 2;
                 } else {
-                    rest2.push(rest[i].clone());
+                    fields.push(rest[i].clone());
                     i += 1;
                 }
             }
-            (LockSource::MemoryTable { name, data_file }, rest2)
+            (LockSource::MemoryTable { name, data_file }, fields)
         }
-        _ => return Err(format!("未知 lock 类型 `{}`（table|memory）", kind)),
+        _ => return Err(format!("未知 lock 类型 `{kind}`（table|memory）")),
     };
-    field_args.retain(|a| !a.is_empty());
-    if field_args.is_empty() {
-        return Err("至少需要一个字段定义 name:type[?]".into());
-    }
     let mut fields = Vec::new();
     for spec in &field_args {
         let optional = spec.ends_with('?');
         let base = spec.trim_end_matches('?');
         let Some((name, ty)) = base.split_once(':') else {
-            return Err(format!("字段 `{}` 缺少类型（name:type[?]）", spec));
+            return Err(format!("字段 `{spec}` 缺少类型（name:type[?]）"));
         };
         let ty = match ty {
             "i64" => LockType::I64,
             "f64" => LockType::F64,
             "bool" => LockType::Bool,
-            "string" => LockType::Str,
-            other => return Err(format!("未知类型 `{}`（i64|f64|bool|string）", other)),
+            "str" | "string" => LockType::Str,
+            other => return Err(format!("未知类型 `{other}`（i64|f64|bool|string）")),
         };
         fields.push(LockField {
             name: name.to_string(),
@@ -767,312 +245,18 @@ pub fn cmd_lock(args: &[String], out: &Path) -> Result<(), String> {
             optional,
         });
     }
-    let lock = SchemaLock::build_with_max_rows(source, fields, max_rows);
-    write_atomic(out, lock.to_json().as_bytes()).map_err(|e| format!("写出 lock 失败: {}", e))?;
+    if fields.is_empty() {
+        return Err("至少需要一个字段定义 name:type[?]".into());
+    }
+    let lock = SchemaLock::build(source, fields);
+    std::fs::write(out, lock.to_json()).map_err(|e| format!("写出 lock 失败: {e}"))?;
     Ok(())
 }
 
-// ---------- compile / run --backend aot（ch30）----------
-
-/// `compile.json`——AOT 编译产物的元数据（被审对象从 plan.sql 换成 exe）。
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct CompileRecord {
-    pub compile_version: u32,
-    /// 已审计划的 HIR 哈希（exe 内嵌同一份字节）
-    pub hir_hash: String,
-    pub manifest_hash: String,
-    /// exe 路径（相对 build 目录）
-    pub exe_path: String,
-    /// exe 内容哈希——`run --backend aot` 的 receipt 用它作 submitted_artifact_hash
-    pub exe_hash: String,
-    pub expr_count: usize,
-    pub backend: BackendIdentity,
-}
-
-impl CompileRecord {
-    pub const COMPILE_VERSION: u32 = 1;
-}
-
-/// `pebble compile <src>`：build → AOT 编译 → 链接出 exe → 写 compile.json。
-///
-/// 需要 `--features mlir-jit`（AOT 走同一份 IR 生成器）。exe 嵌入 canonical.hir
-/// 并自报计划哈希；`run --backend aot` 用 compile.json 的 exe_hash 绑定回执。
-pub fn cmd_compile(
-    src: &Path,
-    locks: &Path,
-    out_dir: &Path,
-    quota_rows: Option<u64>,
-) -> Result<CompileSummary, String> {
-    #[cfg(not(feature = "mlir-jit"))]
-    {
-        let _ = (src, locks, out_dir, quota_rows);
-        Err(
-            "此 pebble 二进制未启用 mlir-jit feature——AOT 编译需要 MLIR C 库：\
-             cargo build -p pebble-driver --features mlir-jit"
-                .into(),
-        )
-    }
-    #[cfg(feature = "mlir-jit")]
-    {
-        let summary = cmd_build(src, locks, out_dir, quota_rows)
-            .map_err(|f| format!("build 失败：{}", f.report))?;
-
-        // 1. 读 canonical.hir → PhysicalPlan
-        let hir_bytes = std::fs::read(out_dir.join("canonical.hir"))
-            .map_err(|e| format!("读取 canonical.hir 失败: {e}"))?;
-        let hir = pebble_hir::canonical::canonical_hir(&hir_bytes)
-            .map_err(|e| format!("canonical.hir 解析失败: {e}"))?;
-        let plan = pebble_hir::lower_to_physical(&hir);
-
-        // 2. AOT 编译（.o + shim + 嵌入的 canonical.hir）
-        let aot_dir = out_dir.join("aot");
-        let art = pebble_mlir::aot_compile::compile_pipeline(
-            &plan,
-            &hir_bytes,
-            &summary.hir_hash,
-            &aot_dir,
-        )?;
-
-        // 3. 链接（rustc 直驱）
-        //
-        // rlib 的 profile 必须与当前二进制一致：release 构建的 pebble 链 release
-        // runtime——否则 exe 里的骨架与 CSV 解析跑在未优化代码上（性能基线
-        // 实测 2.7 倍慢，2026-12-19 bench.ps1 抓的）；首选 profile 里没有 rlib
-        // （只构建过另一种）时退回另一种。只用选中的 profile 做搜索——
-        // 两种 profile 同时进 -L 会让同名 crate 出现两个候选。
-        let target_dir = std::env::var("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("target"));
-        let preferred = target_dir.join(if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        });
-        let fallback = target_dir.join(if cfg!(debug_assertions) {
-            "release"
-        } else {
-            "debug"
-        });
-        let profile_dir = if newest_runtime_rlib(&preferred).is_some() {
-            preferred
-        } else {
-            fallback
-        };
-        let runtime_rlib = newest_runtime_rlib(&profile_dir).ok_or_else(|| {
-            "未找到 pebble-runtime rlib（target/{debug,release} 或 \
-             build/pebble-runtime/*/out）——先 cargo build -p pebble-runtime"
-                .to_string()
-        })?;
-        let mut search_dirs = vec![profile_dir.clone()];
-        collect_out_dirs(&profile_dir.join("build"), &mut search_dirs);
-        let exe = aot_dir.join(if cfg!(windows) {
-            "pipeline.exe"
-        } else {
-            "pipeline"
-        });
-        pebble_mlir::aot_compile::link_pipeline(
-            &art,
-            Path::new("."),
-            &search_dirs,
-            &runtime_rlib,
-            &exe,
-        )?;
-
-        // 4. compile.json
-        let exe_hash = hash_file(&exe);
-        let record = CompileRecord {
-            compile_version: CompileRecord::COMPILE_VERSION,
-            hir_hash: summary.hir_hash.clone(),
-            manifest_hash: summary.manifest_hash.clone(),
-            exe_path: exe
-                .strip_prefix(out_dir)
-                .unwrap_or(&exe)
-                .to_string_lossy()
-                .to_string(),
-            exe_hash,
-            expr_count: art.expr_count,
-            backend: BackendIdentity {
-                name: "aot".into(),
-                version: COMPILER_VERSION.to_string(),
-            },
-        };
-        write_atomic(
-            &out_dir.join("compile.json"),
-            &serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| format!("写出 compile.json 失败: {e}"))?;
-
-        Ok(CompileSummary {
-            out_dir: out_dir.to_path_buf(),
-            exe_path: exe,
-            record,
-        })
-    }
-}
-
-pub struct CompileSummary {
-    pub out_dir: PathBuf,
-    pub exe_path: PathBuf,
-    pub record: CompileRecord,
-}
-
-/// 根拷贝 + `build/pebble-runtime/<hash>/out` 变体里，取 mtime 最新的 rlib
-/// （与 ch20 的 AOT 测试同一套定位逻辑）。
-#[cfg(feature = "mlir-jit")]
-fn newest_runtime_rlib(debug: &Path) -> Option<PathBuf> {
-    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-    let root = debug.join("libpebble_runtime.rlib");
-    if let Ok(m) = std::fs::metadata(&root).and_then(|meta| meta.modified()) {
-        candidates.push((m, root));
-    }
-    if let Ok(hashes) = std::fs::read_dir(debug.join("build").join("pebble-runtime")) {
-        for h in hashes.flatten() {
-            let rlib = h.path().join("out").join(format!(
-                "libpebble_runtime-{}.rlib",
-                h.path().file_name().and_then(|n| n.to_str()).unwrap_or("")
-            ));
-            if let Ok(m) = std::fs::metadata(&rlib).and_then(|meta| meta.modified()) {
-                candidates.push((m, rlib));
-            }
-        }
-    }
-    candidates.sort();
-    candidates.pop().map(|(_, p)| p)
-}
-
-/// 收集 build/ 下全部 `out` 目录（两种布局形态都收）。
-#[cfg(feature = "mlir-jit")]
-fn collect_out_dirs(build: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(pkgs) = std::fs::read_dir(build) else {
-        return;
-    };
-    for pkg in pkgs.flatten() {
-        let p = pkg.path();
-        if p.join("out").is_dir() {
-            out.push(p.join("out"));
-        }
-        if let Ok(hashes) = std::fs::read_dir(&p) {
-            for h in hashes.flatten() {
-                let o = h.path().join("out");
-                if o.is_dir() {
-                    out.push(o);
-                }
-            }
-        }
-    }
-}
-
-/// `pebble run <build_dir> --backend aot`：跑 compile 产出的 exe，写回执。
-///
-/// 被审对象是 **exe**（receipt.submitted_artifact_hash = compile.json 的 exe_hash）；
-/// exe 自报的计划哈希与 manifest 的 hir_hash 互相印证。
-pub fn cmd_run_aot(build_dir: &Path) -> Result<RunOutcome, String> {
-    let manifest: ExecutionManifest = load_json(&build_dir.join("manifest.json"))?;
-    let manifest_hash = format!("sha256:{}", manifest.compute_hash());
-    let record: CompileRecord = load_json(&build_dir.join("compile.json"))?;
-
-    if let Some(outcome) = reject_semantics_mismatch(build_dir, &manifest, &manifest_hash, "aot") {
-        return Ok(outcome);
-    }
-
-    // 被审计划 = manifest.hir_hash；compile.json 必须指向同一份计划
-    if record.hir_hash != manifest.hir_hash {
-        let receipt = failed_receipt(
-            &manifest,
-            &manifest_hash,
-            &manifest.artifact_hash,
-            "aot",
-            RunCode::IoFailure,
-            "compile.json 的 hir_hash 与 manifest.hir_hash 不一致（编译产物不属于已审计划）",
-        );
-        return write_receipt(build_dir, receipt, false, None);
-    }
-
-    // TOCTOU：exe 内容哈希必须等于 compile.json 记录的（防 exe 被换）
-    let exe = build_dir.join(&record.exe_path);
-    let actual = hash_file(&exe);
-    if actual != record.exe_hash {
-        let receipt = failed_receipt(
-            &manifest,
-            &manifest_hash,
-            &actual,
-            "aot",
-            RunCode::IoFailure,
-            "exe 与 compile.json 记录的哈希不一致（exe 被篡改或重新编译过）",
-        );
-        return write_receipt(build_dir, receipt, false, None);
-    }
-
-    // exe 自报的计划哈希必须等于 manifest 的 hir_hash（exe 嵌入的是已审计划）
-    let data_file = manifest
-        .dataset_identities
-        .iter()
-        .find_map(|ds| ds.data_file.clone())
-        .ok_or("manifest 无数据定位")?;
-    let output = Command::new(&exe)
-        .arg(&data_file)
-        .output()
-        .map_err(|e| format!("启动 exe 失败 {}: {e}", exe.display()))?;
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-
-    if !output.status.success() {
-        let receipt = failed_receipt(
-            &manifest,
-            &manifest_hash,
-            &record.exe_hash,
-            "aot",
-            RunCode::IoFailure,
-            &format!("exe 执行失败: {stderr}"),
-        );
-        return write_receipt(build_dir, receipt, false, None);
-    }
-
-    // exe 自报的 plan_hash 必须与已审 manifest 一致
-    if !stderr.contains(&record.hir_hash) {
-        let receipt = failed_receipt(
-            &manifest,
-            &manifest_hash,
-            &record.exe_hash,
-            "aot",
-            RunCode::IoFailure,
-            &format!(
-                "exe 自报的计划哈希与 compile.json 不一致（stderr: {stderr}）——exe 嵌入的不是已审计划"
-            ),
-        );
-        return write_receipt(build_dir, receipt, false, None);
-    }
-
-    let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
-    let summary = format!(
-        "{} 行结果：\n{}",
-        lines.len().saturating_sub(1),
-        stdout.trim_end()
-    );
-    let receipt = ExecutionReceipt {
-        receipt_version: ExecutionReceipt::RECEIPT_VERSION,
-        manifest_hash,
-        // 被审工件是 canonical HIR；exe 内容哈希由 compile.json 记录并在执行前核对。
-        submitted_artifact_hash: manifest.artifact_hash.clone(),
-        actual_engine: record.backend.clone(),
-        status: ExecutionStatus::Ok,
-        output_summary: Some(summary.clone()),
-    };
-    write_receipt(build_dir, receipt, true, Some(summary))
-}
-
-// 供测试使用的小工具
 pub fn default_out_dir(src: &Path) -> PathBuf {
     let stem = src
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("pipeline");
-    src.parent()
-        .unwrap_or(Path::new("."))
-        .join("target")
-        .join("pebble")
-        .join(stem)
+    PathBuf::from("target/pebble").join(stem)
 }
-
-#[allow(dead_code)]
-pub fn unused(_: &BTreeMap<String, String>) {}

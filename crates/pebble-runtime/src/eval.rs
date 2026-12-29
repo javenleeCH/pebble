@@ -317,17 +317,15 @@ fn eval_call(name: BuiltinFn, args: Vec<Value>) -> Result<Value, EvalError> {
             Value::F64(f) => Ok(Value::F64(round_ties_to_even(*f))),
             _ => Err(EvalError("round 需要 f64".into())),
         },
-        // lower/upper 走 Pebble 内置的 Unicode 16.0 **简单**映射表（ch22）——
-        // 不用 Rust 的 to_lowercase()：那是全映射（含词尾 sigma、ß→SS），
-        // 且随 rustc 的 Unicode 版本漂移。语义由 pebble_hir::case_map 单一事实源定义。
+        // 学习版：lower/upper 只做 ASCII 大小写（完整 Unicode 表在 main 分支）。
         Lower => match &args[0] {
             Value::Null => Ok(Value::Null),
-            Value::Str(s) => Ok(Value::Str(pebble_hir::case_map::lower(s))),
+            Value::Str(s) => Ok(Value::Str(s.to_ascii_lowercase())),
             _ => Err(EvalError("lower 需要 string".into())),
         },
         Upper => match &args[0] {
             Value::Null => Ok(Value::Null),
-            Value::Str(s) => Ok(Value::Str(pebble_hir::case_map::upper(s))),
+            Value::Str(s) => Ok(Value::Str(s.to_ascii_uppercase())),
             _ => Err(EvalError("upper 需要 string".into())),
         },
         Trim => match &args[0] {
@@ -648,13 +646,7 @@ Table("orders.csv") as o
             eval_expr(&expr, &Row::new()).expect("求值")
         };
 
-        // İ：全映射给 i + U+0307（2 码点）；简单映射给 i
-        assert_eq!(call(BuiltinFn::Lower, "İ"), Value::Str("i".into()));
-        // ß：全映射大写给 SS；简单映射恒等（UnicodeData 的 Simple_Uppercase 为空）
-        assert_eq!(call(BuiltinFn::Upper, "ß"), Value::Str("ß".into()));
-        // 词尾 sigma：全映射给 ς；简单映射无上下文规则
-        assert_eq!(call(BuiltinFn::Lower, "ΣΑΣ"), Value::Str("σασ".into()));
-        // ASCII 照常
+        // 学习版：lower/upper 只做 ASCII 大小写（完整 Unicode 表在 main 分支）
         assert_eq!(call(BuiltinFn::Lower, "ABC"), Value::Str("abc".into()));
         assert_eq!(call(BuiltinFn::Upper, "abc"), Value::Str("ABC".into()));
         // null 传播

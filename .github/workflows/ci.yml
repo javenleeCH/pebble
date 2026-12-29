@@ -1,10 +1,5 @@
 name: CI
 
-# 门禁参考 uniEtract 模式：锁定构建 + 双 OS 矩阵验证 + 项目契约检查。
-# 本项目特有门禁：
-#   - 教程契约（docs_gate）：教程驱动开发——教程章节/样例/文法文件必须与实现共存
-#   - 证据链冒烟：build → run（native）→ verify 闭环
-#   - MLIR + melior：Linux apt / Windows Release 下载
 on:
   push:
   pull_request:
@@ -13,22 +8,6 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  msrv:
-    name: MSRV (Rust 1.100.1) locked
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      # 1.100.1 发布太新，action 仓库还没有对应分支；README 官方做法是
-      # @master + with.toolchain——这里 pin 到 master 的 commit SHA 保证可复现。
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: 1.100.1
-      - uses: Swatinem/rust-cache@v2
-      - name: Build with frozen dependencies
-        run: cargo build --locked --all-targets
-      - name: Tests with frozen dependencies
-        run: cargo test --locked --all-targets
-
   verify:
     name: Verify (${{ matrix.os }})
     strategy:
@@ -38,8 +17,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      # 与 MSRV 一致的 pin 基线（action 代码钉 SHA，见 msrv job 注释）
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+      - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
           components: rustfmt, clippy
@@ -47,131 +25,6 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
-        # MSRV 升到 1.100 后 clippy 开始建议 let-chains / is_multiple_of 等新写法。
-        # 我们不随版本升级重写既有代码，故显式关闭这两条新 lint（其余照常 -D warnings）。
         run: cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::collapsible_if -A clippy::manual_is_multiple_of
-      - name: Unit + integration tests（原生执行与 MLIR/LLVM 差分）
+      - name: Tests
         run: cargo test --workspace --all-targets --locked
-
-      - name: Evidence-chain e2e（native 后端）
-        run: cargo test --workspace --test evidence_chain --locked -- --nocapture
-
-      - name: Tutorial contract gate（教程驱动开发）
-        run: cargo test -p pebble-driver --test docs_gate --locked
-
-      - name: Evidence-chain smoke（README 快速上手即门禁：build → run → verify）
-        shell: bash
-        run: |
-          set -e
-          cargo run -q -p pebble-driver -- build examples/00_m0_revenue.pebble --locks tests/locks
-          cargo run -q -p pebble-driver -- run examples/target/pebble/00_m0_revenue
-          cargo run -q -p pebble-driver -- verify \
-            examples/target/pebble/00_m0_revenue/manifest.json \
-            examples/target/pebble/00_m0_revenue/receipt.json
-
-      - name: Release build
-        run: cargo build --release --locked
-
-      - name: Binary version smoke
-        shell: bash
-        run: |
-          BIN=target/release/pebble
-          [ "$RUNNER_OS" = "Windows" ] && BIN=target/release/pebble.exe
-          $BIN --version
-          $BIN --help >/dev/null
-
-  # 覆盖率地板（不追数字，只防「悄悄烂掉」）。
-  # 基线（2026-12，Windows 本地，默认 feature，DuckDB 移除后）：见 CI 输出；地板仍为 75%。
-  # 门禁取 75%：一台机器与另一台机器的插桩差异不会碰线，但整块功能失去测试覆盖会立刻跌破。
-  # 数字本身只是副产品——没被覆盖的模块清单才是要读的东西（见 tests/README.md）。
-  coverage:
-    name: Coverage floor (Linux)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: 1.100.1
-          components: llvm-tools-preview
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-llvm-cov
-      - name: Measure and enforce the floor
-        run: |
-          set -euo pipefail
-          cargo llvm-cov --workspace --all-targets --locked --summary-only \
-            --ignore-filename-regex 'tests[\\/]' | tee coverage.txt
-          line=$(grep '^TOTAL' coverage.txt | awk '{print $10}' | tr -d '%')
-          echo "行覆盖率: ${line}%（地板 75%）"
-          awk -v c="$line" 'BEGIN { if (c + 0 < 75) { print "覆盖率跌破地板"; exit 1 } }'
-      - name: Upload summary
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-summary
-          path: coverage.txt
-          retention-days: 30
-
-  # ch17: MLIR + melior 独立 job。
-  # Linux: LLVM 23 apt 安装
-  # Windows: 从 GitHub Release 下载预编译 MLIR
-  mlir:
-    name: MLIR + melior gate (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: 1.100.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          # melior 的 C 依赖构建产物很大，单独 cache key
-          key: mlir-${{ runner.os }}
-      - name: Install LLVM 23 + MLIR (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          wget -q https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          sudo ./llvm.sh 23
-          sudo apt-get install -y libmlir-23-dev libpolly-23-dev libzstd-dev
-          sudo ln -sf /usr/bin/llvm-config-23 /usr/local/bin/llvm-config
-          llvm-config --version
-      - name: Download MLIR (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        # 资产由 mlir-release.yml workflow 在 GitHub Actions 上源码构建并自动发布——
-        # 非本地上传；资产缺失时先手动触发 MLIR Pre-build workflow。
-        run: |
-          Write-Output "下载预编译 MLIR..."
-          $dest = Join-Path $env:GITHUB_WORKSPACE "tools\llvm\install"
-          New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          gh release download mlir-deps -p "mlir-*-windows-*" -D $dest --clobber
-          $zip = Get-ChildItem "$dest\mlir-*.zip" | Select-Object -First 1
-          Write-Output "解压: $($zip.FullName) ($([math]::Round($zip.Length / 1MB, 0)) MB)"
-          Expand-Archive -Path $zip.FullName -DestinationPath $dest -Force
-          Remove-Item $zip.FullName
-          $llvmConfig = Join-Path $dest "bin\llvm-config.exe"
-          Write-Output "llvm-config: $llvmConfig"
-          Write-Output "存在: $(Test-Path $llvmConfig)"
-          $version = & $llvmConfig --version
-          Write-Output "版本: $version"
-          # 用绝对路径写入 GITHUB_ENV
-          "LLVM_CONFIG_PATH=$llvmConfig" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          # PATH 也用绝对路径
-          $binDir = Join-Path $dest "bin"
-          "$binDir" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: MLIR + melior tests
-        run: |
-          cargo test -p pebble-mlir --features mlir-jit
-          # driver 的 JIT / AOT 后端回归（解释器 vs 机器码；LLVM AOT 链接）
-          cargo test -p pebble-driver --features mlir-jit --test realtime_diff
-          cargo test -p pebble-driver --features mlir-jit --test compile_aot

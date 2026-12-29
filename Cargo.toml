@@ -7,19 +7,16 @@ members = [
     "crates/pebble-semantics",
     "crates/pebble-driver",
     "crates/pebble-runtime",
-    "crates/pebble-mlir",
 ]
 
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
-# MSRV 同时是 CI 基线（.github/workflows/ci.yml）与 clippy 的 msrv 配置。
 rust-version = "1.100"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
 clap = { version = "4", features = ["derive"] }
 
 [profile.release]
