@@ -32,6 +32,12 @@ c6,1,11000
 .\target\debug\pebble.exe lock table tests/data/orders.csv order_id:i64 status:str amount:i64? score:f64 customer_id:str --out tests/locks/orders_csv.lock.json
 ```
 
+## 架构与教程
+
+- 文档导读：[`docs/README.md`](docs/README.md)
+- 架构总览（图 + 数据流 + 设计取舍）：[`docs/架构总览.md`](docs/架构总览.md)
+- 分章教程（词法/语法/语义/HIR/物理计划/解释器/端到端）：[`docs/教程/`](docs/教程/)
+
 ## 代码阅读顺序（按编译流水线）
 
 | 顺序 | 文件 | 看什么 |
